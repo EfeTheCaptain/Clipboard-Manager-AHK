@@ -61,10 +61,20 @@ were checked before use rather than after.
 
 **Known gap, stated rather than hidden.** The upstream projects are MIT, but
 no `LICENSE` file was vendored into `stage0_lib/`. The wrapper folder also
-carries local patches (see F6–F8 in `FIXES.md`), so it is no longer pristine
+carries local patches (see F19–F21 in `FIXES.md`), so it is no longer pristine
 upstream code. Before this ships, the licence file must be vendored and the
 patches either upstreamed or documented as a maintained fork. ImagePut is not
 present in the folder yet — it is only needed for the image round-trip test.
+
+**Update.** `stage0_lib/LICENSE-SQLite-wrapper.txt` now exists and holds the
+MIT text plus a provenance block. Two facts in that block are honestly marked
+as not recorded, because the vendored source does not contain them and
+inventing them would be worse than the gap: the copyright **year**, and the
+upstream **commit**. The file was taken from a release archive, not a git
+checkout. Both must be established from upstream before redistribution, and
+the attribution line corrected if it differs.
+
+ImagePut is still not vendored, so its licence and version are still unverified.
 
 ---
 

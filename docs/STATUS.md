@@ -70,27 +70,49 @@ When the harness code stabilises, the ignore-everything rule at the top of
 
 ## T2 — missed-copy test: COMPLETE
 
-1 000 copies, 20 runs, five runs at each of 50/100/200/500 ms, emitter and
-watcher as separate processes.
+1 950 copies across 32 runs (five runs per gap), emitter and watcher as
+separate processes.
 
-| gap | runs | copies | seen-immediately | by-other-fire | final-only | never-seen |
-|---|---|---|---|---|---|---|
-| 50 ms | 5 | 250 | 250 | 0 | 0 | 0 |
-| 100 ms | 5 | 250 | 250 | 0 | 0 | 0 |
-| 200 ms | 5 | 250 | 250 | 0 | 0 | 0 |
-| 500 ms | 5 | 250 | 250 | 0 | 0 | 0 |
+| gap | runs | copies | notifications | seen-immediately | by-other-fire | final-only | never-seen |
+|---|---|---|---|---|---|---|---|
+| 10 ms | 5 | 250 | 250 | 40 | 202 | 0 | **8 (3.2%)** |
+| 20 ms | 5 | 250 | 250 | 250 | 0 | 0 | 0 |
+| 30 ms | 5 | 250 | 250 | 250 | 0 | 0 | 0 |
+| 50 ms | 6 | 300 | 300 | 300 | 0 | 0 | 0 |
+| 100 ms | 5 | 250 | 250 | 250 | 0 | 0 | 0 |
+| 200 ms | 5 | 250 | 250 | 250 | 0 | 0 | 0 |
+| 500 ms | 5 | 250 | 250 | 250 | 0 | 0 | 0 |
 
-Latency from write to handler entry: 380–497 µs median across all gaps,
-868–895 µs worst case. Flat across gaps, as expected for a single round trip.
+**The boundary is between 10 and 20 ms, and it is not a notification
+boundary.** At 10 ms Windows delivered 50 notifications for 50 writes in every
+single run. Nothing was dropped by Windows and nothing was discarded by the
+watcher. The clipboard advanced faster than the reader could read: a read
+returned a later write's content, and the intermediate write was never
+observed. That is content expiry, not event loss.
 
-**Coalescing diagnostic** (100 writes back to back, one run): writes averaged
-6.96 ms apart because the two processes contend; Windows delivered 50 of 100
-notifications; the immediate re-read recovered 89; 11 were never seen. This is
-OS coalescing under sustained contention, not watcher loss.
+Evidence: 202 of 250 were "seen by a different fire" at 10 ms and none were
+at 20 ms. Latency median is 3.9–5.1 ms at 10 ms versus 0.43–0.46 ms at 20 ms,
+because the handler is queueing behind the reader. First read of each burst
+costs 425–901 µs against a steady-state median of 29–64 µs.
 
-**Two harness faults found and fixed during T2** (both would have produced
-false conclusions — see F10 and F11 in `FIXES.md`): a starved watcher and a
-re-entrant worker.
+Per-run loss at 10 ms: 2, 2, 1, 1, 2 of 50. It never lost more than 2.
+
+**Coalescing diagnostic** (100 writes back to back, average interval 7.00 ms):
+Windows delivered 50 notifications for 100 writes. Of the 100 writes, 89 were
+observed by the immediate re-read and 11 were never observed by any read. The
+re-read is what keeps the capture rate at 89%; without it, all 89 would have
+been lost.
+
+**Two harness faults found and fixed during T2** — see F10 and F11. The
+second one is worth noting: the "fixed" emitter spun for the last 25 ms, which
+for any gap at or below 30 ms means spinning for the whole gap. It was caught
+by reading the code path before running the short-gap test, not by luck.
+
+**Two tooling traps** — F26 (a `powershell -File` argument list merged into
+one number, turning a 2-minute run into an 85-minute one) and F27 (the
+machine's comma decimal separator silently corrupting a comma separated
+summary). All figures above were recomputed from raw logs by
+`stage0_t2_analyze.ps1` with an invariant decimal separator.
 
 ---
 
@@ -148,12 +170,18 @@ capture path.
 
 These came out of measurement and are not decided yet:
 
-1. **What happens with sustained sub-10 ms copying?** Windows coalesces and
-   content is genuinely lost. Is the product allowed to lose it, or must it
-   keep a re-read loop running while contention lasts?
+1. **What happens below ~20 ms?** Windows coalesces and content expires before
+   it can be read. Content loss at 10 ms is 3.2% (8 of 250), measured with a
+   reader whose first read costs up to 0.9 ms. Must the product keep a
+   re-read loop running, or is a defined loss rate acceptable? The answer
+   depends on how fast the read path can be made, because the boundary is set
+   by read cost, not by the notification path.
 2. **Where does hashing live?** 15 ms cannot include a 30 MB+ hash. Cap the
    item, or hash asynchronously after the item is already visible in the UI?
 3. **What is the source application when Windows reports no owner?** Accept
    the foreground fallback, or leave the item unattributed?
 4. **Explorer's 31.6 ms excursion.** Unproven cause. Is a rare 30 ms capture
    acceptable, or does the design need a hard timeout with a degraded row?
+5. **Licence provenance.** The MIT text is now vendored, but the copyright
+   year and upstream commit are unrecorded. Both must be established from
+   upstream before redistribution. ImagePut is not vendored at all yet.

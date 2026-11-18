@@ -95,32 +95,50 @@ faster than a human can make them.
   and logs the send time of each write.
 - `stage0_t2_watch.ahk` records every notification and attempts to read.
 
-Then the driver compares the two logs by identifier.
+Then the driver compares the two logs by identifier. Analysis is a separate
+script, `stage0_t2_analyze.ps1`, which recomputes every figure from the raw
+logs with an invariant decimal separator.
 
-**Settings.** 50 writes per run, five runs at each of 50 / 100 / 200 / 500 ms.
-One additional run with 100 writes back to back as a coalescing diagnostic.
+**Settings.** 50 writes per run, five runs at each of 10 / 20 / 30 / 50 /
+100 / 200 / 500 ms. One additional run with 100 writes back to back as a
+coalescing diagnostic.
 
 **Validity rules for T2.**
 - The emitter must not peg a CPU core. An early version spun for the whole
-  gap and starved the watcher, producing a false 2-of-10 loss. The emitter
-  now sleeps coarsely and spins only for the last 25 ms before each deadline.
+  gap and starved the watcher, producing a false 2-of-10 loss. It now waits on
+  a high resolution waitable timer and spins only for the last ~300 µs. The
+  emitter's CPU use must be checked for every new parameter range, because the
+  same fault reappeared when short gaps were introduced.
 - The watcher's worker must not be re-entrant. Its retry loop calls `Sleep 0`,
   which makes the thread interruptible, so a timer tick could otherwise
   re-read the queue and emit duplicate rows. A busy flag plus
   dequeue-before-read prevents it.
 - Both processes must report the same QPC frequency.
-- The number of notifications may legitimately exceed the number of writes,
+- The number of read rows may legitimately exceed the number of writes,
   because one notification can trigger several immediate re-reads. The
   `attempt` column distinguishes them: `attempt=1` is the notification's own
-  read, higher attempts are re-reads.
+  read, higher attempts are re-reads. **Notifications are counted as
+  `attempt=1` rows**, never as total rows.
+- Any gap outside 1..2000 ms is refused. A mis-parsed argument once produced
+  a 102 second gap.
 
 **Classification.** Four buckets, defined in `DECISIONS.md` D15. Never report
 a single loss percentage.
 
 **Latency definition.** Emitter write start → watcher handler entry. This
-measures one notification round trip. It is expected to be flat across gap
-settings, because it does not depend on the interval between writes; if it
-does depend on the gap, something is wrong with the measurement.
+measures one notification round trip. It is *expected* to be flat across gap
+settings, because it does not depend on the interval between writes. A latency
+that changes with the gap (it does at 10 ms) is itself a finding: it means the
+handler is queueing behind the reader.
+
+**Interpreting a negative result.** Separate two different failures:
+- **Notification loss** — Windows never told us. Count notifications against
+  writes. If they match, there was no notification loss.
+- **Content expiry** — the notification arrived, but by the time the read
+  happened the clipboard had already moved on, and the intermediate content
+  was never observed by any read.
+
+They have different fixes, so they must never be reported as one "loss rate".
 
 ---
 

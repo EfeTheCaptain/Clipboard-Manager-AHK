@@ -24,3 +24,7 @@
 !/README.md
 !/docs/
 !/docs/**
+
+# and third party licence/provenance records, which must stay visible even
+# while the code itself is untracked
+!/stage0_lib/LICENSE-SQLite-wrapper.txt

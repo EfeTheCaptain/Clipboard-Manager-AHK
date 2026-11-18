@@ -157,15 +157,25 @@ timer-driven worker that can be re-entered.
 pinning one CPU core for the whole run. The watcher process was starved and
 missed notifications.
 
-**Fix.** Sleep coarsely for the bulk of the gap and spin only for the last
-25 ms before the deadline.
+**Fix.** The wait is now a high resolution waitable timer
+(`CreateWaitableTimerExW` with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`),
+spinning only for the last ~300 µs before each deadline. Measured cost: 1.3%
+of one core at a 10 ms gap, previously about a full core.
 
-**Verified.** Yes. The same 50 ms case then gave 10 of 10, with measured gaps
-of 50.006 ms.
+**Verified.** Yes. The same 50 ms case then gave 10 of 10 with 50.006 ms gaps,
+and 200 of 200 writes at 10.00–10.26 ms gaps.
+
+**Second occurrence, same fault one level down.** The "fixed" version slept
+coarsely and spun for the last 25 ms — which for any gap at or below 30 ms
+means spinning for the *whole* gap. The 10/20/30 ms boundary test would have
+measured the harness again. Caught before running by reading the code path for
+the new parameter range, which is the only reason it is not a published false
+result.
 
 **Lesson.** A "loss" that disappears when the test process uses less CPU was
 never clipboard loss. Check the instrument's own CPU use before reporting a
-negative result.
+negative result — and re-check it for every new parameter range, not just the
+one that failed last time.
 
 ### F12 — The final read was counted as if it were a notification
 
@@ -349,3 +359,44 @@ Check file sizes before trusting a file's existence.
 6. Is a library blamed? Re-read our own wrapper first.
 7. Before writing "not installed" or "not supported", check the other
    plausible location and the registry.
+8. Are numbers subtly wrong rather than obviously wrong? Suspect number
+   formatting and locale (F27) before suspecting the measurement.
+
+---
+
+## H. Tooling traps outside AutoHotkey
+
+### F26 — `powershell -File` passes `10,20,30` as one string, and casting it to `[int[]]` silently merges it
+
+**Symptom.** A boundary run that should have taken two minutes hung for 15
+minutes and produced write intervals of 102 030 ms.
+
+**Cause.** With `-File`, every argument arrives as text. `-Gaps 10,20,30`
+arrives as the single string `"10,20,30"`. Casting that to `[int[]]` does not
+split it: PowerShell's numeric conversion treats the commas as thousands
+separators and produces the single integer `102030`.
+
+**Fix.** Accept the list as a string and split it explicitly; reject any value
+outside a sane range so a bad argument fails immediately instead of hanging.
+
+**Lesson.** A "hang" in a parameterised harness is usually a bad parameter
+that made a wait enormous. Print the effective parameters at start-up, and
+guard them.
+
+### F27 — Export-Csv wrote decimal commas into a comma separated file
+
+**Symptom.** A summary table showed a latency median of `38533` µs and a gap
+of `1001` ms where the console had printed `3853.3` and `10.01`.
+
+**Cause.** On this machine the culture uses a comma as the decimal separator.
+`Export-Csv` formatted the doubles with that culture, so `10.02` became
+`10,02` — which is two fields in a comma separated file. Every column after
+the first decimal number was shifted.
+
+**Fix.** Format every number with `InvariantCulture` and write the CSV
+explicitly. Better still, do the analysis in its own script that recomputes
+everything from the raw logs, which is now `stage0_t2_analyze.ps1`.
+
+**Lesson.** A locale-dependent decimal separator silently corrupts any CSV
+that also uses commas as delimiters. Never trust a generated summary that was
+not re-derived from raw data.
