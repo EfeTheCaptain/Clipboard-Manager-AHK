@@ -2,7 +2,7 @@
 
 Where Stage 0 stands. Measured numbers only; nothing here is estimated.
 
-Last updated: after T1 and T2 completed.
+Last updated: after T1, T2, T5, T7 and T8 completed; T6 partial.
 
 ---
 
@@ -189,18 +189,84 @@ capture path.
 
 ---
 
+## T7 - window, hotkey, deletion cost: COMPLETE
+
+Three measurements, all in `stage0_t7_checkpoint_findings.txt` and
+`stage0_t7_findings.txt`.
+
+| Measurement | Result |
+|---|---|
+| Delete one row + checkpoint, privacy settings, 50k rows | 7.13 ms median, **16.58 ms worst** |
+| Same, FTS `secure-delete` left at default | 3.25 ms median, 3.86 ms worst |
+| Checkpoint with an empty log | 0.126–0.132 ms median |
+| `RegisterHotKey` Win+V | **registers** (GetLastError 0) — history is off on this machine |
+| `RegisterHotKey` Win+Alt+V | registers |
+| Key press → window visible, 40 presses | 18.2–18.9 ms median, 36 ms worst (pass line 200 ms) |
+| Hotkey with Notepad3 / conhost focused | 5 of 5 each, 18.2 / 15.7 ms median |
+| Per-monitor DPI request | **refused**, GetLastError 5; process stays system-aware |
+| `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` | accepted (return 1); not proven against a recorder |
+
+**Deletion policy is now decided by measurement, not preference:** a
+synchronous checkpoint after every delete is affordable at 7.1 ms median, so
+deletion does not need batching and text does not need to sit in the log. The
+tail does not fit — 16.6 ms worst case — so the secure delete is not safe to
+assume on the UI thread.
+
+**A 158–166 ms outlier was investigated, not explained away:** it was the first
+write to a freshly copied 437 MB file, disappeared when moved into an untimed
+warm-up, and is a file-system first-write stall rather than checkpoint cost.
+
+Open from this task: registration with clipboard history enabled, a
+non-100%-scaling monitor, a real screen recorder, Task Manager focus, and the
+Turkish-keyboard hotkey test.
+
+---
+
+## T8 - pick and paste: COMPLETE, with one untested branch
+
+File `stage0_t8_paste.ahk`; numbers in `stage0_t8_findings.txt`.
+
+| Check | Result |
+|---|---|
+| Decision function, 6 synthetic cases | 6 of 6 correct |
+| 20 pastes into Notepad3 | **20 of 20 verified in the document** |
+| Full path: hotkey → Enter → paste | **10 of 10 verified**, 23.3 ms median (pass line 100 ms) |
+| Focus stolen during the wait | 5 of 5 `refused_focus`, **0 `SendInput` calls** |
+| No recorded target | `refused_no_target`, 0 calls |
+| Elevated target | **not tested for real** — the harness is itself elevated (RID 0x2000) |
+
+`SendInput`'s return value is not used as evidence anywhere; success means the
+token was found in the target's own document, and each iteration uses a unique
+token so a match cannot come from an earlier paste.
+
+**Two implementation constraints found the hard way**, both recorded in FIXES:
+
+- Find a window by **frame class**, not by executable name. Notepad3 owns a
+  top-level `CallTip` window (`ACallTip`) that `WinExist("ahk_exe ...")` returns
+  first; it cannot take focus, so every keystroke went nowhere. Two runs were
+  spent blaming the paste code for a window-lookup bug.
+- Read the target with a **timeout**. `ControlGetText` on the Scintilla editor
+  blocked for over three minutes; `SendMessageTimeoutW(WM_GETTEXT, 200 ms)`
+  returns "did not answer" instead.
+
+The `refused_elevated` branch is proven by the decision rule but **not** by the
+operating system, and must not be reported as a pass.
+
+---
+
 ## Not started
+
+Task numbers follow `stage0_plan.md`. An earlier version of this table used a
+different numbering for T7 and T8; it was wrong and is corrected here.
 
 | Task | What it covers |
 |---|---|
-| T3 | Image formats and clipboard ownership across applications |
+| T3 | Format survey (manual, guided) and clipboard ownership across applications |
 | T4 | Image alpha round-trip (MS Paint `CF_DIB` / `CF_DIBV5`, plus a synthetic 32-bit DIB; Paint.NET and GIMP are not installed) |
-| T7 | Database growth and pruning behaviour |
-| T8 | Concurrency between capture and search |
-| T9 | Startup and shutdown cost |
+| T9 | Memory and freezes: working set, heartbeat gaps, 4K screenshot + 50 MB text |
 | T10 | Watchdog recovery using a thrown script error |
-| T11 | Crash behaviour and WER interaction (check `LocalDumps` policy first) |
-| T12 | Memory footprint under sustained copying |
+| T11 | Crash safety and WER interaction (check `LocalDumps` policy first) |
+| T12 | Single-instance via named mutex |
 | Report | `stage0_report.txt` must be rewritten with C1/C2/C3 sections, Q1–Q4, the unchanged PASS/FAIL table, and the capability notes |
 
 ---
@@ -228,11 +294,21 @@ These came out of measurement and are not decided yet:
    one-character search at 50k rows costs 13.1 ms with a result limit, close
    to the 15 ms budget. With `prefix='1'` it costs 55.6 µs, for +4.2% disk and
    +6.9% insert cost. Measured, not decided.
-7. **Is deletion allowed to cost a checkpoint?** Deleting an item only removes
-   it from disk once the log is checkpointed, so "delete means gone" requires a
-   checkpoint after deletion. That has a cost and a timing policy that has not
-   been decided.
-8. **Turkish dotless i.** No tokenizer setting can make `isik` find `ışık`.
-   Application-level folding of U+0131 and U+0130 to `i`, applied to both
-   stored text and queries, would fix it and would also make ASCII-only typing
-   work for every Turkish word tested. Not decided.
+7. **Is deletion allowed to cost a checkpoint? — ANSWERED by T7, yes.** A
+   synchronous checkpoint after one delete costs 2.25 ms median (4.37 ms worst)
+   on top of the delete, 7.13 ms total with the full privacy settings. That is
+   affordable, so deletion does not need batching and text does not need to
+   stay in the log. What remains open is only the tail: 16.58 ms worst case
+   exceeds the 15 ms budget, so the secure delete must not be assumed to fit on
+   the UI thread.
+8. **Turkish dotless i. — DECIDED, with a correction to the premise.** Folding
+   U+0131 and U+0130 to `i` on the *insert* side alone measured **17 of 18**,
+   not 18 of 18; folding on insert *and* on the query reaches 18 of 18. The
+   specification now requires both sides. Folding removes the distinction
+   between `i` and `ı` in search (display is unaffected), which is accepted.
+9. **Which index prefix limit should ship?** A 4 KB limit is a correctness
+   limit, not a tuning limit: with it, a marker at character 6144 was found 0 of
+   5000 times, and with 8 KB, 5000 of 5000. 8 KB cost +6.1% disk and +20.6%
+   index-write time on dense 12 KB rows; no limit costs in proportion to how
+   much long content the history holds. A product question, not a measurement
+   one.

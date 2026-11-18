@@ -539,3 +539,82 @@ rather than a different query.
 
 **Lesson.** Before reporting that engine A beats engine B, confirm both
 returned the same rows. A row-count column in the results makes this visible.
+
+### F34 — `WinExist("ahk_exe Notepad3.exe")` returns a call-tip window that cannot take focus
+
+**Symptom.** After activating the "target window", typing went nowhere and the
+document stayed empty, so paste verification failed every time.
+
+**Cause.** Notepad3, like every Scintilla application, owns a second top-level
+window: class `CallTip`, title `ACallTip`. It belongs to the same process, so
+`ahk_exe` matches it, and it comes first in Z-order. `WinActivate` on a
+call-tip window does nothing, so the following keystrokes went to whatever else
+had focus.
+
+**Fix.** Find the frame window by class: iterate `WinGetList("ahk_exe X")` and
+accept the one whose `WinGetClass` is the frame class (`Notepad3`,
+`ConsoleWindowClass`, and so on). Verified: 20 of 20 pastes then landed.
+
+**Lesson.** "The window of process P" is not a well-defined thing. Identify a
+window by the property that makes it the window you mean.
+
+### F35 — `ControlGetText` has no timeout and blocked the harness for three minutes
+
+**Symptom.** The T8 script produced no output and did not exit; the process had
+to be killed twice. The last line written was the one just before reading the
+target's text.
+
+**Cause.** `ControlGetText` sends `WM_GETTEXT` and waits indefinitely. If the
+target is busy or does not answer, the test hangs, and a hung test looks
+identical to a hung product.
+
+**Fix.** `SendMessageTimeoutW(WM_GETTEXT, ..., 200 ms)` on the editor handle,
+treating a timeout as "did not answer" rather than as an empty document.
+Verified: the same read returns immediately in 20 of 20 iterations.
+
+**Lesson.** Every cross-process read in a test harness needs a timeout. A test
+that can hang is worse than a test that fails, because it produces no evidence.
+
+### F36 — A hotkey callback with no parameters fails as `Invalid callback function`
+
+**Symptom.** The hotkey appeared to install, but 0 of 20 injected presses
+reached the handler.
+
+**Cause.** `Hotkey("#v", ShowAndMeasure)` with `ShowAndMeasure()` declared
+without parameters throws "Invalid callback function". The throw happened at the
+top level without a `try`, so AutoHotkey showed a modal dialog — which, from the
+outside, looked exactly like another hang (see F30).
+
+**Fix.** Declare the callback `ShowAndMeasure(*)`. Verified: 20 of 20 presses
+then reached the handler.
+
+**Lesson.** AutoHotkey v2 passes the hotkey name to the callback. A callback
+that accepts nothing is rejected, and the rejection may surface as a dialog
+rather than as an error on stderr.
+
+### F37 — A variable named `gui` collides with the `Gui` class
+
+**Symptom.** Parse error: `This Class cannot be used as an output variable.
+Specifically: Gui`.
+
+**Cause.** AutoHotkey v2 resolves `gui := Gui(...)` ambiguously: `gui` and `Gui`
+are the same identifier case-insensitively, so the assignment targets the class
+name.
+
+**Fix.** Name the variable `myGui`. Verified by the script loading and running.
+
+### F38 — `GetLastError` is stale on success and was logged as if it meant something
+
+**Symptom.** `SetWindowDisplayAffinity` returned 1 (accepted) while the log said
+`GetLastError=183`, a number belonging to no relevant call.
+
+**Cause.** Windows does not reset the last-error value on success. Reading it
+after a successful call reports whatever an earlier call left behind.
+
+**Fix.** Call `SetLastError(0)` immediately before any call whose error is
+logged, and state in the report that the return value is what indicates
+success. Verified: after clearing, the accepted affinity call reports 0, and the
+refused DPI call reports 5, which is the real `ERROR_ACCESS_DENIED`.
+
+**Lesson.** An error code is only meaningful next to the call that produced it.
+Without clearing first it is a random number that looks like evidence.
