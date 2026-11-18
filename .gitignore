@@ -1,0 +1,26 @@
+# ============================================================
+# What this repository tracks
+# ============================================================
+# For now: documentation only. The decision log, the testing
+# methodology, and the fault/fix record.
+#
+# The measurement harness and all its output (per-run CSV logs,
+# summary files, stop flags, test databases, throwaway debug
+# scripts) are working files and are deliberately not versioned
+# yet. We are not near the finish line, so versioning the code
+# now would only produce noise.
+#
+# When the code is worth versioning, delete the ignore-everything
+# block below and add explicit rules for the files that should be
+# tracked.
+# ============================================================
+
+# ignore everything
+*
+!/.gitignore
+!/.gitattributes
+
+# except the documentation
+!/README.md
+!/docs/
+!/docs/**

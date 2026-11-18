@@ -1,0 +1,324 @@
+# Decision log
+
+Newest decisions are appended, not edited. When a decision is reversed, the
+original stays and the reversal is recorded with the evidence that forced it.
+That way the reasoning is auditable instead of looking obvious in hindsight.
+
+Environment all of this was decided on:
+
+| Item | Value |
+|---|---|
+| OS | Windows 11 IoT Enterprise LTSC 2024, build 26100 |
+| AutoHotkey | v2.0.26, installed at `C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe` |
+| SQLite | `sqlite3.dll` 3.50.4, x64, SHA-256 `99C296CA2B4372418EDBDCBD923AB0DF2CDBCF406782694D7376F2B01E5010C9` |
+| Storage | CT1000P3PSSD8 (SSD) |
+| Displays | 2560×1440 and 1920×1200, 96 DPI both |
+
+---
+
+## D1 — Stage 0 measures; it does not build the product
+
+**Decision.** Only the measurements named in the plan are implemented. No
+settings UI, no tray icon, no history browser, no database schema for real
+data, no features "while we are here".
+
+**Why.** Every design assumption in this project is currently unverified.
+Building features on unverified assumptions is how a rewrite becomes
+unavoidable later. Stage 0 exists to replace assumptions with numbers.
+
+---
+
+## D2 — Use the installed AutoHotkey v2, never download a runtime
+
+**Decision.** Use `C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`.
+Record `A_AhkVersion` and the file version of the executable in every report.
+
+**Why.** A portable folder that silently depends on a downloaded runtime is
+not portable, and version drift between the test machine and a user machine
+would invalidate the timing numbers.
+
+---
+
+## D3 — Self-contained folder; nothing in AppData or the registry
+
+**Decision.** The only DLLs beside the scripts are `sqlite3.dll` and the
+image library. All data files live in the script folder. Stage 0 databases
+live in `stage0_db/` only. No registry writes, no AppData writes.
+
+**Why.** This is a hard requirement of the product, so it must also be true
+of the harness. Testing a configuration the product will not ship is wasted
+work.
+
+---
+
+## D4 — Only two third-party libraries, both licence-checked first
+
+**Decision.** RaptorX SQLite wrapper (v0.4.3, author RaptorX) for database
+work; ImagePut (iseahound) for image work. Nothing else.
+
+**Why.** Each dependency is a permanent liability in a portable folder. Both
+were checked before use rather than after.
+
+**Known gap, stated rather than hidden.** The upstream projects are MIT, but
+no `LICENSE` file was vendored into `stage0_lib/`. The wrapper folder also
+carries local patches (see F6–F8 in `FIXES.md`), so it is no longer pristine
+upstream code. Before this ships, the licence file must be vendored and the
+patches either upstreamed or documented as a maintained fork. ImagePut is not
+present in the folder yet — it is only needed for the image round-trip test.
+
+---
+
+## D5 — One download window, then the network is closed
+
+**Decision.** Official x64 `sqlite3.dll` and the two libraries were fetched
+once. After that, nothing in the harness touches the network, and nothing
+sends telemetry.
+
+**Why.** Reproducibility. A measurement that depends on a network call is not
+a measurement of the clipboard.
+
+---
+
+## D6 — All timing via QueryPerformanceCounter, never `A_TickCount`
+
+**Decision.** Every duration is measured with `QueryPerformanceCounter` and
+`QueryPerformanceFrequency`. The counter frequency and resolution are
+reported in the environment block of the report.
+
+**Why.** `A_TickCount` on this machine advances in 15.6 ms steps, which is
+larger than the 15 ms budget being tested. Timing a 15 ms budget with a
+15.6 ms clock is meaningless. Measured QPC frequency here is 10 000 000 Hz,
+resolution 100 ns.
+
+**Consequence for honest reporting.** Sleeping is also quantised to the same
+15.6 ms tick, so `Sleep(1)` cannot be used to wait a few milliseconds. See
+D9 and F12.
+
+---
+
+## D7 — Capture never calls `ClipboardAll()`
+
+**Decision.** Read individual named formats with `GetClipboardData`, one at a
+time. `GlobalSize` is recorded only as an upper bound.
+
+**Why.** `ClipboardAll()` is known to trigger Excel's "no printers" failure.
+A clipboard manager that breaks copying in Excel is not shippable. Reading
+named formats avoids the whole problem and also tells us which formats are
+actually present.
+
+**Second reason for `GlobalSize` being an upper bound.** It reports the
+allocated block, not the used length. Reporting it as the payload size would
+overstate every row, so wherever the real length is derivable (text,
+uncompressed DIB headers) the exact length is used and labelled `:N` instead
+of `:<=N`.
+
+---
+
+## D8 — The change handler records only; a timer worker does the reading
+
+**Decision.** The `OnClipboardChange` handler takes only the timestamp,
+sequence number and window handles, then queues a job. A timer-driven worker
+performs the slow work: enumerate formats, hash bytes, resolve the source
+application, write the log row.
+
+**Why.** The handler runs on the GUI thread and must return in well under
+2 ms. Measured handler time is 28–84 µs, so there is plenty of headroom. If
+the handler did the reading, a slow source application would block the
+message loop and the app would appear to freeze while copying.
+
+---
+
+## D9 — The retry backoff is a yielding spin, not a sleep
+
+**Decision.** When `OpenClipboard` fails, retry with `Sleep 0` (about 4 µs)
+for the first 10 000 attempts, then fall back to `Sleep 1` so a long
+contention window does not burn a full CPU core.
+
+**Why, and this replaced an earlier decision.** The first version used
+`Sleep(10)`. Measurement showed each retry actually cost a full 15.6 ms
+timer quantum, which pushed three real Notepad3 reads to 15 030–18 185 µs —
+over the 15 ms budget, caused by the harness, not the clipboard.
+
+**The rejected fix.** Raising the timer resolution with
+`timeBeginPeriod(1)` was tried first and **measured to have no effect** on
+this build: `Sleep(1)` stayed at about 15 ms before and after. That call was
+removed rather than left in as decoration.
+
+**Evidence the new path works.** Under controlled contention, old versus new:
+a 30 ms hold cost 2 retries / 30 152 µs with sleep, versus 16 099 µs with
+spin. On real data, a Notepad3 read with 4 retries now costs 2 023 µs, where
+a single retry previously cost over 15 ms.
+
+**Honest limit.** When an application holds the clipboard for 120 ms, both
+backoffs wait 110–125 ms. The fix only helps *brief* contention. Long
+contention is bounded by the other application, not by our code.
+
+---
+
+## D10 — Copies are driven by a human, not synthesised
+
+**Decision.** Real copies are performed manually by the operator. A scripted
+input driver was built and then abandoned.
+
+**Why.** The driver repeatedly stole focus, so copies landed from the wrong
+application and rows were attributed to the wrong source. Manual copies are
+slower but representative, and focus is easy to verify afterwards by checking
+the owner process of every row.
+
+**How validity is recovered afterwards.** Every row records the clipboard
+owner, the foreground process and the focused process. Any row whose owner is
+not the application under test is excluded and said so explicitly.
+
+---
+
+## D11 — A source application is identified by owner window, with fallbacks
+
+**Decision.** Use `GetClipboardOwner()` first, then the foreground window,
+then the focused window. Record all three plus a flag when the owner is
+missing.
+
+**Why.** The owner is not always available. It was observed returning NULL in
+practice (one Google Sheets copy, `flags=owner_missing`, foreground was
+`peekr.exe`), so a real application must have a fallback rather than assume
+an owner always exists.
+
+---
+
+## D12 — Five T1 sources, with two substitutions declared openly
+
+**Decision.**
+- Photoshop 2026 is installed at `F:\Adobe\Adobe Photoshop 2026\Photoshop.exe`
+  (v27.8.0.13, confirmed by Uninstall registry entry). **Skipped by owner
+  request — not launched**, because launching it triggers Creative Cloud and
+  network side effects. It is not "not installed" and must never be reported
+  as such.
+- Microsoft Excel is **not installed** on this machine: no App Paths entry,
+  no uninstall entry, no `EXCEL.EXE` on disk.
+- Google Sheets in Brave is used as a Chromium-path substitute and is
+  **labelled as such**, never as an Excel row. It exercises the same
+  Chromium clipboard code path as any other Chromium app, so it cannot tell
+  us anything about Office.
+
+**Why.** Filling a table with a plausible-looking row that was never measured
+would poison every later decision based on it. A missing row is a fact; a
+fabricated row is a defect.
+
+---
+
+## D13 — T2 is driven by a second process, and the watcher never ignores itself
+
+**Decision.** The emitter is a separate AutoHotkey process from the watcher.
+The watcher contains **no ignore-self logic at all** — verified by reading the
+code: the handler enqueues every callback unconditionally.
+
+**Why.** "Signature of a missed copy" is only meaningful if the watcher has no
+reason to skip the copy. A process-ID-based self filter would be dangerous
+here, because emitter and watcher share the image name `AutoHotkey64.exe`; a
+name- or PID-based filter could silently discard the very events being
+counted.
+
+---
+
+## D14 — T2's watcher never drops or abandons a queued job
+
+**Decision.** Unlike the T1 watcher, the T2 watcher processes every queued
+notification. When the sequence number has moved, it re-reads immediately, up
+to 8 attempts or 100 ms, instead of abandoning the read.
+
+**Why.** T1 deliberately coalesces to the newest copy, which is correct for a
+product but fatal for a loss measurement: it would make the harness's own
+policy look like clipboard loss. An abandon-without-re-read would report 100%
+loss for every coalesced copy.
+
+**Cost of the choice.** The T2 watcher is not the design that would ship. It
+is an instrument. This distinction must survive into the report.
+
+---
+
+## D15 — Copies are classified into four buckets, not one loss percentage
+
+**Decision.** Every emitted copy is one of:
+
+| Bucket | Meaning |
+|---|---|
+| `seen-immediately` | The identifier appeared in a read owned by its own notification. |
+| `seen-by-other-fire` | The identifier appeared in a read owned by a different notification, because the sequence had already moved. |
+| `seen-only-by-final-read` | The identifier appeared only in the end-of-burst read. |
+| `never-seen` | The identifier appeared in no read. This is the definition of "lost". |
+
+`recovered` = seen-immediately + seen-by-other-fire.
+`seen-only-by-final-read` is a **diagnostic, not a recovery**, because the
+shipped application will not have an end-of-burst read.
+
+**Why.** A single percentage hides the difference between "we got the event"
+and "we did not get the event but happened to read its content anyway". Those
+two have completely different consequences for the design.
+
+---
+
+## D16 — The fast-write diagnostic is labelled OS coalescing
+
+**Decision.** The zero-gap case is a single diagnostic run: 100 writes as
+fast as the emitter can manage. Its result is labelled "OS coalescing, not
+watcher loss".
+
+**Why.** Windows collapses clipboard updates while messages are already
+pending. That is operating-system behaviour, not a defect in the harness, and
+presenting it as a loss rate would be misleading.
+
+---
+
+## D17 — Watchdog tests throw a script-level error, never a native fault
+
+**Decision.** The watchdog test raises `Error("test")` and nothing lower.
+
+**Why.** A genuine access violation would invoke Windows Error Reporting,
+which changes the machine state being measured and can leave crash dialogs
+behind. A script-level exception exercises the same recovery path without
+that risk.
+
+---
+
+## D18 — Single instance via a named mutex, not a lock file
+
+**Decision.** Use a named mutex for single-instance enforcement.
+
+**Why.** A lock file survives a crash and blocks the next start forever. A
+mutex is owned by the process and released by the kernel when the process
+dies, including when it is killed.
+
+---
+
+## D19 — Logs never contain clipboard content
+
+**Decision.** Logs contain formats, sizes, hashes, timings and application
+names. Never the text, never the bytes. Hashing is used to compare content
+without storing it. In T2, the only text written is the emitter's own
+identifier, and anything not matching the `T2-<tag>-<nnn>` pattern is logged
+as `unrecognized`.
+
+**Why.** Clipboard content is the most sensitive data on a desktop. A harness
+that leaks it into a plain text file is worse than no harness.
+
+---
+
+## D20 — Database error messages are logged by code and operation, not text
+
+**Decision.** Log the return code and the operation name. Do not interpolate
+`sqlite3_errmsg` into logs.
+
+**Why.** Error text can embed values or paths, and the codes are what the
+retry logic actually branches on. Text is for debugging at the console, not
+for the permanent record.
+
+---
+
+## D21 — Fix the bug before proposing a different technology
+
+**Decision.** When SQLite appeared to hang or fail, the response was to read
+the code and fix it — not to propose replacing SQLite, or switching to Rust,
+Go, C#, or a sidecar process.
+
+**Why.** All three apparent "SQLite is unreliable" faults were defects in our
+own code (see F6–F8). Changing the platform would have hidden the defects and
+cost a rewrite while keeping them.

@@ -1,0 +1,351 @@
+# Faults and fixes
+
+Every fault hit while building this harness, with the symptom that exposed it,
+the actual cause, and the fix. Read this first when something breaks — most of
+these look like Windows misbehaving and are not.
+
+Each entry says whether the fix was **verified** or only applied.
+
+---
+
+## A. AutoHotkey v2 language traps
+
+These cost the most time, because they fail in ways that look like something
+else.
+
+### F1 — `DllCall(...) := DllCall(...)` is a parse error
+
+**Symptom.** The script refused to load at all, with a syntax error pointing
+at a line inside the SQLite wrapper's `Load()` method.
+
+**Cause.** An assignment target cannot be a `DllCall` result. The line had
+been written as though the function pointer could be assigned in one
+expression.
+
+**Fix.** Assign the `DllCall` result to a variable first, then assign that
+variable into the map.
+
+**Lesson.** A parse error is not a runtime failure. When a script will not
+start, read the first error only — later ones are cascades.
+
+### F2 — Arrays are 1-indexed
+
+**Symptom.** Off-by-one behaviour, and reads of the wrong element.
+
+**Cause.** Habit from 0-indexed languages.
+
+**Fix.** Loop from 1 to `.Length`. Conversion loops now read
+`while i < arr.Length` with `arr[i + 1]`.
+
+### F3 — `catch e as err` throws, `catch as err` works
+
+**Symptom.** The catch block itself failed, hiding the original error.
+
+**Fix.** `catch as err`.
+
+### F4 — `for a, b in <array>` yields index and value, not key and value
+
+**Symptom.** A benchmark ran and printed nothing at all, with no error. The
+loop drew its "name" from the index, so every label was a number and no
+matching branch was ever taken.
+
+**Fix.** Use the loop correctly, or use `.Length` and explicit indexing.
+
+**Lesson.** A silent no-op loop is worse than a crash. If a script produces
+output that is missing, suspect the loop before the API.
+
+### F5 — `#NoWinActivateWarning` is not a directive
+
+**Symptom.** Script would not start.
+
+**Fix.** Removed. It does not exist in v2; the warning it was trying to
+suppress comes from somewhere else.
+
+### F6 — `GetWindow(NULL, GW_HWNDNEXT)` returned NULL where `WinGetList()` worked
+
+**Symptom.** Window enumeration produced an empty list.
+
+**Fix.** Use `WinGetList()`.
+
+**Lesson.** When a documented Win32 pattern returns nothing on a modern
+Windows build, test the native alternative before assuming the pattern is
+correct.
+
+---
+
+## B. Time and sleeping
+
+### F7 — `Sleep()` is quantised to ~15.6 ms, and `timeBeginPeriod(1)` does not fix it
+
+**Symptom.** `Sleep(10)` was measured taking 15 030–18 185 µs.
+
+**Cause.** The scheduler tick. The expected fix is `timeBeginPeriod(1)`, and
+it was tried and measured:
+
+| | `Sleep(1)` median | `Sleep(10)` median |
+|---|---|---|
+| default resolution | 14 927 µs | 15 161 µs |
+| `timeBeginPeriod(1)` | 15 304 µs | 15 357 µs |
+
+**Conclusion.** `timeBeginPeriod(1)` has **no effect** on this build. The call
+was removed from the code rather than left in as a load-bearing-looking no-op.
+
+**Fix.** Do not sleep in any latency-sensitive path. See F8.
+
+**Verified.** Yes, by direct measurement.
+
+### F8 — A retry loop using `Sleep` blows the 15 ms budget
+
+**Symptom.** Three Notepad3 rows at 15 030–18 185 µs, all with `retries=1`,
+while every `retries=0` row was 338–1 256 µs.
+
+**Cause.** One retry cost one full 15.6 ms timer quantum.
+
+**Fix.** Yield instead of sleeping: `Sleep 0` costs about 4 µs and
+`SwitchToThread` about 0.9 µs. The backoff now yields for the first 10 000
+attempts, then falls back to `Sleep 1` so a long contention window does not
+burn a CPU core.
+
+**Evidence.** Controlled contention, old versus new: 30 ms hold → 30 152 µs
+versus 16 099 µs; 60 ms → 61 465 versus 44 578; 120 ms → 124 554 versus
+109 676. On real data, a 4-retry read now costs 2 023 µs.
+
+**Honest limit.** For long contention both versions wait roughly as long as
+the holder holds. The gain is only on brief contention.
+
+**Verified.** Yes, in isolation and on real application data.
+
+### F9 — `A_TickCount` is too coarse for deadlines finer than ~16 ms
+
+**Symptom.** A "50 ms fast phase" computed from `A_TickCount` could not
+distinguish 40 ms from 56 ms.
+
+**Fix.** Use QPC for anything precise; use `A_TickCount` only for coarse
+deadlines such as a 3-second give-up, or count iterations instead.
+
+---
+
+## C. Harness faults that corrupted measurements
+
+These are the dangerous ones: they produced plausible numbers that were wrong.
+
+### F10 — The worker was re-entrant, duplicating rows
+
+**Symptom.** 367 log rows for 100 writes. Fifty rows shared one identical
+`fire_us` but carried progressively newer clipboard content, and the
+`attempt` column stayed at 1.
+
+**Cause.** The worker's retry loop calls `Sleep 0`, which makes the AHK thread
+interruptible. `SetTimer(WorkerTick, 5)` could therefore start a second drain
+while the first was still running, re-reading the same queue.
+
+**Fix.** A `workerBusy` flag around the drain, plus removing each job from the
+queue before it is processed, with the flag cleared in a `finally` block.
+
+**Verified.** Yes. After the fix, the same workload showed `attempt` values of
+1 through 8 (genuine re-reads) and no duplicated rows, and all 20 spaced runs
+had exactly 50 rows.
+
+**Lesson.** Any thread that calls `Sleep 0` is interruptible. Guard every
+timer-driven worker that can be re-entered.
+
+### F11 — The T2 emitter starved the watcher and invented clipboard loss
+
+**Symptom.** The first 50 ms smoke run reported 2 of 10 copies lost.
+
+**Cause.** The emitter waited with a full `Sleep 0` spin for the entire gap,
+pinning one CPU core for the whole run. The watcher process was starved and
+missed notifications.
+
+**Fix.** Sleep coarsely for the bulk of the gap and spin only for the last
+25 ms before the deadline.
+
+**Verified.** Yes. The same 50 ms case then gave 10 of 10, with measured gaps
+of 50.006 ms.
+
+**Lesson.** A "loss" that disappears when the test process uses less CPU was
+never clipboard loss. Check the instrument's own CPU use before reporting a
+negative result.
+
+### F12 — The final read was counted as if it were a notification
+
+**Symptom.** The end-of-burst read appeared in the log with `fire_us = 0`,
+which at first looked like a broken timestamp.
+
+**Cause.** Deliberate: `fire_us = 0` marks the diagnostic end-of-burst read,
+which is not owned by any notification.
+
+**Fix.** Not a bug, but it must stay documented, because it is the difference
+between `seen-only-by-final-read` (a diagnostic) and a genuine recovery.
+
+---
+
+## D. Windows clipboard facts learned the hard way
+
+### F13 — `ClipboardAll()` breaks copying in Excel
+
+**Symptom.** The Excel "no printers" failure.
+
+**Fix.** Never call `ClipboardAll()`. Read named formats individually with
+`GetClipboardData`.
+
+**Consequence.** This is a product constraint, not just a test constraint.
+
+### F14 — `GlobalSize` reports allocated size, not used size
+
+**Symptom.** Payload sizes were consistently overstated.
+
+**Fix.** Record `GlobalSize` only as an upper bound, labelled `:<=N`. Where the
+real length is derivable — text, uncompressed DIB headers — compute it and
+label it `:N`.
+
+### F15 — `GetClipboardOwner()` can legitimately return NULL
+
+**Symptom.** One Google Sheets row with empty owner and class,
+`flags=owner_missing`, foreground `peekr.exe`.
+
+**Fix.** Fall back to foreground, then focused window. Record all three and
+flag the fallback.
+
+**Consequence.** The product cannot assume an owner exists.
+
+### F16 — Explorer advertises `FileContents` without a handle
+
+**Symptom.** `FileContents(nohandle)` in 20 of 22 Explorer rows.
+
+**Cause.** Explorer declares the format but does not populate it.
+
+**Consequence.** File bytes must be read from the path in `CF_HDROP`, never
+from the clipboard. `CF_HDROP` was present in 22/22 file copies and its size
+scales with the number of paths selected.
+
+### F17 — `WM_CLIPBOARDUPDATE` is posted on release, not while held
+
+**Symptom.** A helper that held the clipboard open produced `retries=0`
+every time; the notification arrived after the helper had already closed it.
+
+**Consequence.** Contention cannot be faked through the notification path. It
+must be measured by a process that tries to open the clipboard while another
+process actually holds it.
+
+### F18 — `OpenClipboard(hwnd=0)` does not enforce exclusion against another process
+
+**Symptom.** Even while a helper reported holding the clipboard, the tester
+opened it immediately (`retries=0`, 5–125 µs).
+
+**Cause.** With no owner window, exclusion was not enforced.
+
+**Fix.** The helper creates a real window and passes its handle to
+`OpenClipboard`. Contention then reproduces reliably, and the cost of a retry
+becomes measurable.
+
+**Lesson.** If a lock "does not lock", check whether the lock was ever really
+taken.
+
+---
+
+## E. Library faults (SQLite wrapper)
+
+All three of these initially looked like "SQLite is unreliable" and all three
+were in our own code. See `DECISIONS.md` D21.
+
+### F19 — `sqlite3_open_v2` hangs until `sqlite3_initialize()` is called
+
+**Symptom.** Open appeared to hang with no error.
+
+**Cause.** This SQLite build requires explicit initialisation; without it the
+API waits.
+
+**Fix.** Call `sqlite3_initialize()` first and check the status
+(`initStatus: 0` on success).
+
+**Verified.** Yes.
+
+### F20 — `Row.headers := this.parent.headers` in an initialiser reads the wrong thing
+
+**Symptom.** Row headers were wrong.
+
+**Cause.** In v2, assigning to a property in a class body interacts with the
+getter; the initialiser did not do what it looked like it did.
+
+**Fix.** Initialise in the constructor.
+
+### F21 — `__Get` used a lowercase `key` parameter
+
+**Symptom.** Row lookups failed.
+
+**Cause.** The magic method's parameter name is case-sensitive for how the
+value is passed.
+
+**Fix.** Use `Key`.
+
+**Verification that all three fixes hold.** A full round trip: open 0,
+CREATE 0, INSERT 0, SELECT returning 1 row and 2 headers, read-back of `1` and
+`hello`, `ROUND-TRIP: PASS`, close 0.
+
+---
+
+## F. Cryptography and capacity
+
+### F22 — A hash implementation must be checked against a known answer
+
+**Symptom.** None — which is the point. A wrong hash produces plausible
+hexadecimal.
+
+**Fix.** Compute SHA-256("abc") and compare to the published value
+`ba7816bf…20015ad`. The BCrypt one-call path passes.
+
+**Lesson.** Never accept a cryptographic result that has not been checked
+against a known-answer vector.
+
+**Timings** (`stage0_bcrypt.ahk`, best/median/worst in µs): 1 KB 3.20/3.30/
+23.20; 100 KB 47.20/47.40/107.30; 1 MB 459.20/462.60/478.40; 10 MB
+4565.20/4576.00/4604.60; 50 MB 22907.30/23198.90/24209.70.
+
+### F23 — Hashing 50 MB cannot fit in the 15 ms budget
+
+**Symptom.** 50 MB of SHA-256 takes about 23 ms on its own.
+
+**Consequence.** Hashing must be capped at roughly 30 MB per item, or moved
+off the capture path entirely. This is a hard constraint on the product
+design, not something to optimise later.
+
+---
+
+## G. Environment and detection mistakes
+
+### F24 — Photoshop is not where it was assumed to be
+
+**Symptom.** A search of `C:\Program Files\Adobe` found no Photoshop, which
+looked like "not installed".
+
+**Cause.** It is installed on another drive.
+
+**Fix.** Recurse the filesystem and check the Uninstall registry. Both agree:
+`F:\Adobe\Adobe Photoshop 2026\Photoshop.exe`, v27.8.0.13.
+
+**Lesson.** "Not found where I looked" is not "not installed". Always confirm
+both on disk and in the registry before writing "not installed".
+
+### F25 — An empty input file is a silent trap
+
+**Symptom.** `FirstPrompt.txt` is 0 bytes, so the original prompt could not be
+recovered from it.
+
+**Consequence.** The plan document, not that file, is the source of truth.
+Check file sizes before trusting a file's existence.
+
+---
+
+## Checklist when something looks broken
+
+1. Is it a parse error at load time? Read only the first error.
+2. Is output missing rather than wrong? Suspect a loop, especially
+   `for a, b in array`.
+3. Is a duration suspiciously close to 15.6 ms? It is a sleep, or contention.
+4. Is a count higher than expected? Suspect a re-entrant timer.
+5. Is a negative result surprising? Check what the test process was doing to
+   the CPU at the time.
+6. Is a library blamed? Re-read our own wrapper first.
+7. Before writing "not installed" or "not supported", check the other
+   plausible location and the registry.

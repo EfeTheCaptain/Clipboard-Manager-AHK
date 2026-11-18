@@ -1,0 +1,3 @@
+# Keep documentation line endings stable so git does not report every file as
+# modified after a checkout on Windows.
+* text=auto eol=lf
