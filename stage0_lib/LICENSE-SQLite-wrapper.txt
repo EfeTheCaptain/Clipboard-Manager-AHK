@@ -1,0 +1,54 @@
+MIT License
+
+Copyright (c) RaptorX
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------------------------------------------
+Provenance and local modifications
+----------------------------------------------------------------------------
+
+Upstream project : RaptorX SQLite wrapper for AutoHotkey v2
+Upstream version : 0.4.3 (as stated in SQLite.ahk and interfaces\SQLite3.ahk)
+Upstream author  : RaptorX <graptorx@gmail.com>
+Licence          : MIT, as reproduced above
+
+Copyright year   : NOT RECORDED. The vendored source carries no LICENSE file
+                   and no year in its headers. The line above therefore omits
+                   the year rather than inventing one. Confirm the exact
+                   attribution line against upstream before this is
+                   redistributed, and replace "Copyright (c) RaptorX" with the
+                   upstream wording.
+Upstream commit  : NOT RECORDED. The files were taken from a release archive,
+                   not a git checkout, so there is no commit hash or commit
+                   date to cite. If an exact commit reference is required,
+                   it must be established from upstream.
+
+Local modifications (this copy is not pristine upstream)
+  The wrapper was patched to make it work on this machine, and the patches
+  are described in docs/FIXES.md as F19, F20 and F21:
+    - sqlite3_initialize() is called explicitly before opening a connection,
+      because this SQLite build otherwise waits indefinitely in open_v2.
+    - Row header initialisation was moved from the class body into the
+      constructor.
+    - Row.__Get uses the correctly cased Key parameter.
+
+  Because of these patches, this copy must be treated as a maintained fork
+  rather than as the upstream release. Anyone updating it from upstream will
+  lose the patches unless they are reapplied.

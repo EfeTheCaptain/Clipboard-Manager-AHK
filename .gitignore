@@ -26,5 +26,9 @@
 !/docs/**
 
 # and third party licence/provenance records, which must stay visible even
-# while the code itself is untracked
+# while the code itself is untracked.
+# The directory has to be re-included too: git will not look inside a
+# directory that is excluded, so a file rule alone cannot rescue this file.
+!/stage0_lib/
+/stage0_lib/*
 !/stage0_lib/LICENSE-SQLite-wrapper.txt
