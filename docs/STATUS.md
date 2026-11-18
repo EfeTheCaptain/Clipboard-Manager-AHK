@@ -295,8 +295,8 @@ different numbering for T7 and T8; it was wrong and is corrected here.
 | Task | What it covers |
 |---|---|
 | T3 | Format survey (manual, guided) and clipboard ownership across applications |
-| T4 | Image alpha round-trip and stored-bytes fidelity; fixtures are an opaque screenshot, a real transparent logo, a browser-copied Photopea export, and a synthetic 32-bit DIB. Paint.NET and GIMP are not installed; Photoshop was excluded by the owner |
-| T9 | Memory and freezes: working set, heartbeat gaps, 4K screenshot + 50 MB text |
+| T4 | Image alpha round-trip and stored-bytes fidelity; fixtures are the owner's nine transparent PNGs in `stage0_fixtures/` (five 512×512 with a full alpha gradient, four 64–70 px icons), a Photopea export copied from a browser, a synthetic 32-bit DIB, and a handle-only push. Paint.NET and GIMP are not installed; Photoshop was excluded by the owner |
+| T9 | Memory and freezes: working set, heartbeat gaps, 4K screenshot + 50 MB text; also confirms that images on disk are not loaded into memory, and measures the 2 GB cleanup path |
 | T10 | Watchdog recovery using a thrown script error |
 | T11 | Crash safety and WER interaction (check `LocalDumps` policy first) |
 | T12 | Single-instance via named mutex |

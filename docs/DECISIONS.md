@@ -487,7 +487,8 @@ behavioural one.
    image converter.
 2. Preference order when a source publishes more than one image
    representation: **registered `PNG` first**, then `CF_DIBV5`, then
-   `CF_DIB` / `CF_BITMAP`.
+   `CF_DIB`, and **`CF_BITMAP` only when nothing else is offered** — the
+   ticket-only case described in D29.
 3. **Every image is stored, whatever its size, and every stored image pastes.**
    There is no size above which an image is skipped.
 4. Above **10 MB** the item is stored without a **thumbnail**; the row label is
@@ -529,20 +530,36 @@ same format on paste — but there is no alpha channel in the source to preserve
 so the question does not arise. What we must never do is convert a PNG into a
 bitmap or a bitmap into a re-encoded PNG and call the result "as copied".
 
+`CF_BITMAP` is the older exception and is covered by D29: it is a handle, not
+bytes, so it is used only when a source offers nothing else, and then the pixels
+are extracted once at capture.
+
 **Consequence for disk, which is now a T9 question, not an image question.**
 Unconditional storage means a copied 4K screenshot or a large PSD export lands
-on disk at full size. That is accepted, and it is why the product needs a
-history size limit with eviction — measured in T9 — rather than a per-item
-image cap. Capping the item would silently destroy copies the user made; capping
-the history keeps the newest copies, which is what a clipboard is for.
+on disk at full size. That is accepted: the answer is the 2 GB soft limit with
+notification and cleanup (D30), not a per-item image cap. Capping the item would
+silently destroy copies the user made; capping the history keeps the newest
+copies, which is what a clipboard is for.
+
+**Not loaded into memory.** Storing an image on disk does not mean reading it
+when the application opens. The list reads row labels; a thumbnail is decoded
+only for rows that are actually on screen, and never for an item above 10 MB.
+T9 measures this, because the owner expects it and an expectation that is not
+measured is just a hope.
 
 **What T4 must prove.** That a transparent image copied from a real application
 and pasted back still has its alpha channel, byte for byte, and that the
 round-trip path reports which representation was chosen. Evidence comes from the
-owner's existing transparent logos, Photopea exports copied from a browser, and
-a generated transparent PNG pushed onto the clipboard by our own emitter. MS
-Paint is included as the bitmap-only case, and the report says openly that
-Photoshop and Paint.NET were not available on this machine.
+owner's nine transparent PNGs in `stage0_fixtures/` — five at 512×512 with a full
+alpha gradient (all 256 alpha values present) and four icons at 64–70 px with
+soft edges — plus a Photopea export copied from a browser, plus a
+generated transparent PNG pushed onto the clipboard by our own emitter. MS Paint
+is included as the bitmap-only case, and the report says openly that Photoshop
+and Paint.NET were not available on this machine.
+
+Two of those fixtures, `camel.png` and `camel (1).png`, are different pictures of
+the same subject. They are used in T3 as a **negative** dedupe case: a correct
+implementation must keep them as two items, never merge them.
 
 T4 also records the disk cost of each representation, which is the input for the
 T9 size limit — not a reason to refuse a copy.
@@ -605,3 +622,81 @@ the same table with rows reordered — and require the content fingerprints to
 **differ**. If some source turns out to vary beyond the envelope (for example a
 per-copy GUID inside the fragment), raw-only comparison is used for that source
 and the report says so.
+
+---
+
+## D29 — The old bitmap handle is accepted only when nothing else is offered, converted once
+
+**Decision.** `CF_BITMAP` (an `HBITMAP`, the "claim ticket" form) is used **only
+when the source publishes no PNG and no flat pixel format**. In that case the
+pixels are extracted **once, at capture**, and stored. The stored item then
+pastes normally, forever, with no conversion on the paste path.
+
+When a PNG or `CF_DIBV5` is available, the handle is ignored even if present.
+
+**Why the rule needs an exception at all.** The handle is not bytes; it is a
+reference to an image Windows holds in memory. It cannot be stored, cannot be
+hashed, and carries **no alpha channel** — a transparent logo would come back on
+a solid black or white box. Refusing it outright would be the purist choice, but
+then a copy made in an older or simpler program would never appear in the
+history at all, and to the user that looks like the clipboard app is broken.
+
+The owner's decision: accept it, convert once. The conversion happens on the way
+**in**, so the paste path stays a plain restore of stored bytes. That keeps the
+promise that matters — what you paste is what was stored, byte for byte — while
+admitting that for this one source there was no file to preserve in the first
+place.
+
+**What is recorded about such an item.** The stored representation is marked as
+converted, with the source format it came from. That is honest bookkeeping, not
+a user-facing warning: nothing was lost that the source had, since the source
+had no transparency to lose.
+
+**What T4 must check.** That a handle-only push is captured, stored, and pasted
+back with the same pixels, and that the log says a conversion happened. The
+synthetic emitter can produce a handle-only clipboard state deliberately, so this
+is testable without depending on any particular old application.
+
+---
+
+## D30 — The history has a 2 GB soft limit with a notification, and cleanup is offered two ways
+
+**Decision.**
+
+1. There is **no hard ceiling** that silently refuses copies. The owner's
+   framing: the disk will not fill from clipboard history alone.
+2. When stored history passes **2 GB**, the application shows a **warning
+   notification** and offers cleanup.
+3. Cleanup is offered in **two forms, both available as options**:
+   - **manual**, through the application's own window, where the user decides
+     what to remove;
+   - **automatic**, removing the oldest items first.
+4. The cleanup window is **a normal application window, not the Win+V picker
+   overlay**. The overlay closes when the user clicks outside it, which would
+   make a cleanup dialog unusable; a separate window stays open while the user
+   works.
+5. Nothing is deleted without either the user's action or the automatic rule
+   having been enabled.
+
+**Why a soft limit with a warning, not a hard cap.** A hard cap has to decide
+what to destroy at the exact moment the user is copying something, which is the
+worst possible time to make that decision silently. A 2 GB threshold gives
+plenty of room, and the warning turns deletion into a choice. Automatic
+oldest-first remains the safety net for a user who ignores the warning.
+
+**Why the cleanup window is separate from the picker.** This is a measured
+constraint, not a preference: T7 established that the picker is an overlay whose
+whole interaction model is "choose quickly or dismiss", and the standard
+behaviour of such a window is to close on an outside click. A window that closes
+the moment the user clicks a file manager to compare what to delete is not a
+cleanup tool.
+
+**Consequence for the design.** The application therefore has **two** windows
+with different lifecycles: the fast overlay opened by the hotkey, and a normal
+window for management. Retaining both is a real cost — two window paths, two
+focus behaviours — and it is accepted because the alternative is deleting the
+user's history through an interface that disappears.
+
+**What T9 must measure.** Disk growth per item type, so the 2 GB figure can be
+translated into "roughly how many copies is that" for text, tables and images.
+The threshold itself is the owner's, not a measurement result.
