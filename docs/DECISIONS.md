@@ -384,3 +384,93 @@ between repeats on identical data, the report says they are indistinguishable.
 measured 289.8 µs, on byte-identical data — a 5.5% difference with no
 mechanism behind it. Publishing that as "secure_delete is 5% slower" would have
 been a fabricated finding.
+
+---
+
+## D25 — Windows clipboard history off is a hard requirement, checked at startup
+
+**Decision.** The product requires Windows clipboard history to be disabled. It
+reads the setting at startup; if history is enabled it says so plainly and
+declines to run rather than competing with it.
+
+**Why, and what it replaces.** T7 measured that `RegisterHotKey` for Win+V
+*registers* on this machine, contradicting the plan's expectation that Windows
+reserves the key. The reservation belongs to the clipboard-history feature, not
+to the key. That left one open question: with history enabled, does
+registration fail, or does it succeed while Windows also opens its own panel on
+the same key press?
+
+The owner removed the question instead of answering it: history off is a
+precondition of using this application, because two clipboard managers watching
+one keyboard is not a supported configuration. The design therefore does not
+need to behave well with history on; it needs to *detect* it.
+
+**Consequences.**
+
+- Win+V registration is treated as available in the supported configuration.
+  The AutoHotkey hook remains the fallback for the separate case where another
+  application already holds the key — T7 measured error 1409 for exactly that
+  on Win+Shift+V.
+- Startup reads `HKCU\Software\Microsoft\Clipboard\EnableClipboardHistory`. If
+  it is 1, the application states that history must be turned off and stops.
+  One value, not a compatibility layer.
+- The requirement belongs in the documentation the user sees, not only in a
+  log. A manager that silently loses copies to the built-in one is worse than
+  one that refuses to start.
+
+**What remains unproven, and why that is acceptable.** Behaviour with history
+enabled was never measured. It is out of scope by product decision, not by
+oversight, and the report says so rather than implying the case was tested.
+
+---
+
+## D26 — A copy is one item; text beats image, and every text format is kept
+
+**Decision.** One clipboard copy produces one history item, never two. The
+content rule, in the owner's words applied precisely:
+
+1. If a copy carries **both an image and text**, the item stores the **text
+   only**. The image is dropped.
+2. If a copy carries **several text-shaped formats** (plain text, HTML, RTF,
+   tabular text, code), the item keeps **all of them** where possible, so the
+   formats survive.
+3. When keeping them all is not possible, the fallback order is:
+   **code indentation first, then table structure (columns and rows)**.
+
+**Why.** This is a product rule, not a measurement result. It matches how the
+owner actually works: a spreadsheet range pasted back as a 1-column text blob
+loses its columns and is nearly useless, and code pasted back without
+indentation is worse than useless. A picture copied alongside text is usually a
+rendering of that same text, so keeping the image adds weight and no
+information.
+
+**What it means technically, stated plainly.**
+
+- "Keeping formats" means storing the representations the source application
+  published — in practice `text/plain` plus `text/html` and/or `text/rtf`.
+  HTML and RTF are what carry column structure and indentation; plain text
+  alone cannot.
+- Search (T5) indexes **plain text only**. HTML and RTF are stored for paste
+  fidelity and are not searched. This keeps one search column, one index, and
+  the timings already measured.
+- Paste-back restores every stored representation, so the target application
+  picks what it understands. That is what makes "paste into Excel gives a
+  table" work without any format-conversion logic of our own.
+- Duplicate detection uses the **complete stored representation**, not the
+  plain text. The same sentence copied from Word (bold) and from Notepad
+  (plain) is two different copies with different bytes, so it is two items.
+  Identical copies produce identical bytes and collapse to one.
+- Rule 3 needs no new machinery if rule 2 holds: HTML and RTF already preserve
+  both indentation and table structure. Rule 3 only matters on the path where
+  a format must be dropped — for example an item over a size cap — and then
+  the stored form must be the richest one that still fits.
+
+**Cost, measured elsewhere.** Carrying several representations raises bytes per
+item and raises the hashed size, which T6 shows is cheap: hashing 16 KB takes
+0.014 ms natively. It does not raise insert cost materially because FTS5
+indexes the plain text only.
+
+**Open, and honestly unresolved.** Whether keeping *every* format a source
+published is worth its disk cost on very large HTML payloads — Google Sheets
+published up to 68 KB of HTML in T1 — is a size question for T9, not a
+behavioural one.
