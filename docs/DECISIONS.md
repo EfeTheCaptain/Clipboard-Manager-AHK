@@ -456,10 +456,10 @@ information.
 - Paste-back restores every stored representation, so the target application
   picks what it understands. That is what makes "paste into Excel gives a
   table" work without any format-conversion logic of our own.
-- Duplicate detection uses the **complete stored representation**, not the
-  plain text. The same sentence copied from Word (bold) and from Notepad
-  (plain) is two different copies with different bytes, so it is two items.
-  Identical copies produce identical bytes and collapse to one.
+- Duplicate detection is covered by D28. The short version here: the same
+  content copied from Word (bold) and from Notepad (plain) is two items, because
+  the set of stored formats differs; the same content copied twice from one
+  source is one item.
 - Rule 3 needs no new machinery if rule 2 holds: HTML and RTF already preserve
   both indentation and table structure. Rule 3 only matters on the path where
   a format must be dropped — for example an item over a size cap — and then
@@ -477,7 +477,7 @@ behavioural one.
 
 ---
 
-## D27 — Images are stored exactly as copied, never re-encoded; over 10 MB is a placeholder
+## D27 — Every image is stored exactly as copied and pastes normally; 10 MB is a preview threshold only
 
 **Decision.**
 
@@ -488,10 +488,24 @@ behavioural one.
 2. Preference order when a source publishes more than one image
    representation: **registered `PNG` first**, then `CF_DIBV5`, then
    `CF_DIB` / `CF_BITMAP`.
-3. An image larger than **10 MB** is stored as a placeholder item whose text is
-   `[IMAGE] size >10mb`, with **no preview**. It still appears in the history.
-4. Transparency is a hard requirement, not a cosmetic preference. The owner's
+3. **Every image is stored, whatever its size, and every stored image pastes.**
+   There is no size above which an image is skipped.
+4. Above **10 MB** the item is stored without a **thumbnail**; the row label is
+   the text `[IMAGE] size >10mb` so the user still knows what the entry is. The
+   image itself is on disk and pastes exactly as copied.
+5. Transparency is a hard requirement, not a cosmetic preference. The owner's
    words: a transparent logo coming back with a black box "is unacceptable".
+
+**Why point 3 and 4 are separate, and why that matters.** An earlier draft of
+this decision said a large image "is stored as a placeholder", which reads as if
+the placeholder *is* the stored content. That is self-contradictory: a copy that
+cannot be pasted has no purpose in a clipboard history. The owner's correction:
+"We store the image on the ssd but leave a trace text so that user CAN KNOW at
+least. otherwise what's the point? If it's copied that it's going to be pasted."
+
+So the 10 MB rule governs **preview generation only** — the thumbnail that a
+list row would otherwise draw. It never governs retention. Storing is
+unconditional; drawing is what has a cost limit.
 
 **Why this order, and what it fixes.** Windows usually offers an image in up to
 three forms at once, and only one of them is a real file:
@@ -515,10 +529,12 @@ same format on paste — but there is no alpha channel in the source to preserve
 so the question does not arise. What we must never do is convert a PNG into a
 bitmap or a bitmap into a re-encoded PNG and call the result "as copied".
 
-**Open question this decision does not answer.** What should paste do for an
-item stored as the >10 MB placeholder? Candidates: refuse with a message, or
-paste the placeholder text. Not decided here; it is a small, isolated question
-that does not change the storage design.
+**Consequence for disk, which is now a T9 question, not an image question.**
+Unconditional storage means a copied 4K screenshot or a large PSD export lands
+on disk at full size. That is accepted, and it is why the product needs a
+history size limit with eviction — measured in T9 — rather than a per-item
+image cap. Capping the item would silently destroy copies the user made; capping
+the history keeps the newest copies, which is what a clipboard is for.
 
 **What T4 must prove.** That a transparent image copied from a real application
 and pasted back still has its alpha channel, byte for byte, and that the
@@ -527,3 +543,65 @@ owner's existing transparent logos, Photopea exports copied from a browser, and
 a generated transparent PNG pushed onto the clipboard by our own emitter. MS
 Paint is included as the bitmap-only case, and the report says openly that
 Photoshop and Paint.NET were not available on this machine.
+
+T4 also records the disk cost of each representation, which is the input for the
+T9 size limit — not a reason to refuse a copy.
+
+---
+
+## D28 — Duplicate detection compares content, after discarding only the envelope
+
+**Decision.** Two fingerprints per item, no similarity scoring, no thresholds.
+
+1. **Exact fingerprint** — SHA-256 over the stored representations exactly, in a
+   fixed order, including each format id. Identical parcel, identical bytes.
+2. **Content fingerprint** — SHA-256 over the same representations after
+   removing things that are *not part of what the user copied*:
+   - **HTML:** drop the `CF_HTML` header block entirely (version line, byte
+     offsets, `SourceURL`), keep only the bytes between `StartFragment` and
+     `EndFragment`, remove HTML comments, and collapse whitespace *between* tags.
+     Tags, attributes, `href` targets, inline styles and text are kept verbatim.
+   - **Plain text:** CRLF and lone CR become LF; trailing spaces and tabs at line
+     ends are trimmed. Leading indentation is kept.
+   - **RTF:** compared exactly. A difference there is usually a real font or
+     style difference, not an envelope.
+   - **Image bytes:** compared exactly. An image has no envelope.
+   - **The set of formats present** is part of the fingerprint, so `{text, html,
+     rtf}` and `{text}` can never collide.
+
+3. If the content fingerprint matches an existing item, the copy is a duplicate:
+   its timestamp and source application are updated and **no new row is added**.
+   The bytes already stored are never replaced, so what was pasted back stays
+   byte-exact with what was originally captured.
+4. Otherwise it is a new item.
+5. If an HTML payload is malformed (missing or inconsistent offsets) the
+   comparison for that representation falls back to exact bytes. The failure
+   direction is always *toward keeping both*, never toward merging.
+6. Fuzzy matching is rejected outright.
+
+**Why the envelope has to be ignored.** Copying the same paragraph twice from a
+web page can produce different bytes, because the publisher regenerated the
+header: the `SourceURL` gains an anchor or changes with in-page navigation, and
+because the URL changed length, every byte offset in the header changes with it.
+The words the user copied are identical. Without rule 2 the history fills with
+twins that look identical and paste identically — the visible symptom that made
+the owner ask for this to be designed rather than improvised.
+
+**Why the alternative is worse.** Deduping on plain text alone would merge
+`Read more` pointing at two different links, or the same sentence with and
+without bold. The merge is silent: the second copy disappears and a later paste
+inserts the wrong thing. Under-merging costs clutter and is visible;
+over-merging costs data and is not. Every percentage-similarity scheme
+eventually over-merges on real material, which is why none is used.
+
+**Owner's approval, in their words:** copying "the same thing twice" should give
+one entry, and the behaviour should be describable in one sentence.
+
+**How T3 settles the details.** Per source, copy the same content three times in
+a row and again after a context change (tab switch, page reload, changed
+selection anchor), logging whether exact and content fingerprints agree. Then
+copy near-pairs — same words with different hyperlink target, bold versus plain,
+the same table with rows reordered — and require the content fingerprints to
+**differ**. If some source turns out to vary beyond the envelope (for example a
+per-copy GUID inside the fragment), raw-only comparison is used for that source
+and the report says so.
