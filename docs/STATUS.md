@@ -167,25 +167,38 @@ statements against the same DLL.
 
 ---
 
-## T6 — hashing: PARTIAL
+## T6 — hashing: COMPLETE
 
-BCrypt one-call `BCryptHash` path verified against the SHA-256 known-answer
-vector for "abc" (`ba7816bf…20015ad`), PASS.
+File `stage0_t6_compare.ahk`; numbers in `stage0_plan.md` under T6 and
+`stage0_t6_compare_results.csv`.
 
-| Size | Best | Median | Worst |
+BCrypt one-call `BCryptHash` verified against 3 published known-answer vectors
+and, more importantly, against a hand-written AutoHotkey SHA-256 on 20 random
+buffer lengths: **20 of 20 identical**. Timing was withheld until that passed,
+because a table of timings for a hash that computes the wrong digest is worse
+than no table.
+
+| size | BCrypt median | custom AHK median | ratio |
 |---|---|---|---|
-| 1 KB | 3.2 µs | 3.4 µs | 3.3 µs |
-| 100 KB | 47.3 µs | 47.3 µs | 47.4 µs |
-| 1 MB | 458.9 µs | 629.8 µs | 473.8 µs |
-| 10 MB | 4 568.2 µs | 4 801.3 µs | 4 575.6 µs |
-| 50 MB | 22 907.3 µs | 23 198.9 µs | 24 209.7 µs |
+| 1 KB | 4.7 µs | 3.95 ms | 841× |
+| 4 KB | 5.5 µs | **15.04 ms** | 2 734× |
+| 16 KB | 13.5 µs | 60.12 ms | 4 453× |
+| 100 KB | 48.3 µs | 369.4 ms | 7 647× |
+| 1 MB | 460.4 µs | 3 839.6 ms | 8 340× |
+| 10 MB | 4.63 ms | not measured | — |
+| 50 MB | 23.34 ms | not measured | — |
 
-**Not yet done:** the comparison against the custom hash implementation, which
-the report format requires side by side.
+**Decisions:** use BCryptHash — the margin is two to three orders of magnitude.
+A hand-written hash fits only for very small text, and at 4 KB it already
+exceeds the whole capture budget.
 
-**Hard constraint discovered:** hashing 50 MB takes about 23 ms, which cannot
-fit inside a 15 ms budget. Hashing must be capped near 30 MB or moved off the
-capture path.
+**Hard constraint discovered:** hashing 50 MB takes about 23 ms even natively,
+which cannot fit inside a 15 ms budget. Hashing must be capped near 30 MB or
+moved off the capture path.
+
+**Defect found in this test and fixed:** hex conversion inside the timed region
+inflated a 1 KB hash from 4.7 µs to 21.9 µs. Timings now wrap the hash call
+alone.
 
 ---
 
@@ -281,8 +294,11 @@ These came out of measurement and are not decided yet:
    re-read loop running, or is a defined loss rate acceptable? The answer
    depends on how fast the read path can be made, because the boundary is set
    by read cost, not by the notification path.
-2. **Where does hashing live?** 15 ms cannot include a 30 MB+ hash. Cap the
-   item, or hash asynchronously after the item is already visible in the UI?
+2. **Where does hashing live? — narrowed by T6.** BCrypt does 1 MB in 0.46 ms
+   and 10 MB in 4.63 ms, so ordinary text is not a problem. At 50 MB it is
+   23.3 ms, which cannot fit the 15 ms budget. Open: cap the item, or hash
+   after it is visible? A cap is now the cheaper option, because measured cost
+   is linear and the boundary sits between 10 and 50 MB.
 3. **What is the source application when Windows reports no owner?** Accept
    the foreground fallback, or leave the item unattributed?
 4. **Explorer's 31.6 ms excursion.** Unproven cause. Is a rare 30 ms capture
