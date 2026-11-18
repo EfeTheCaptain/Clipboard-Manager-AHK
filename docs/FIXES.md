@@ -618,3 +618,61 @@ refused DPI call reports 5, which is the real `ERROR_ACCESS_DENIED`.
 
 **Lesson.** An error code is only meaningful next to the call that produced it.
 Without clearing first it is a random number that looks like evidence.
+
+### F39 - `stage0_lib/hash.ahk` could not hash anything, and did not run at all
+
+Four separate defects in one file, none of which had ever been executed because
+T6 called BCrypt directly instead of going through the library.
+
+**Symptom 1 — the file did not load.** Including `hash.ahk` in a fresh script
+produced no output, no stderr, and a process that never exited. With
+`/ErrorStdOut` present, a parse error would have printed. Nothing printed.
+
+**Cause 1.** A `#Warn` dialog. `Hash.Benchmark()` used `QPC.Now()` from
+`utils.ahk` without including it, so the warning *"This local variable appears
+to never be assigned a value. Specifically: QPC"* opened a modal dialog **before
+line 1 ran**. A modal dialog looks exactly like a hang, and `/ErrorStdOut` does
+not cover warnings.
+
+**Fix 1.** `Benchmark()` removed. It duplicated `stage0_t6_compare.ahk`, which is
+where timing belongs, and deleting it removed the undeclared dependency
+entirely. The verification script carries the dialog-reading code that found
+this: enumerate the process's top-level windows, find the one whose title is the
+script name, then read its `Document` element through UI Automation.
+
+**Symptom 2 — `Hash.Normalize` threw on every input.**
+`This value of type "String" has no method named "Split"`.
+
+**Cause 2.** It called `String.Split` and `Array.Join`. Neither exists in
+AutoHotkey v2.
+
+**Fix 2.** `StrSplit` plus a manual join. Verified: CRLF, LF and lone CR all
+normalize to the same text, trailing spaces and tabs are trimmed, and **leading
+indentation survives** (indentation is content).
+
+**Symptom 3 — `Hash.SHA256` could never have produced a digest.** It passed the
+algorithm provider handle where a hash handle belongs, gave `BCryptHashData`
+seven arguments it does not take, and supplied no output buffer.
+
+**Fix 3.** Replaced with the one-call `BCryptHash` path that T6 verified against
+a hand-written implementation. Re-checked against the published values:
+SHA-256("abc") and SHA-256("") both PASS.
+
+**Symptom 4 — `Hash.ToHex` threw on every digest.**
+`This value of type "Buffer" has no property named "__Item"`.
+
+**Cause 4.** It read bytes as `buf[A_Index - 1]`. `Buffer` is not indexable in
+AutoHotkey v2.
+
+**Fix 4.** `NumGet(buf, A_Index - 1, "UChar")`.
+
+**Why this matters beyond the three bugs.** Duplicate detection depends on
+`Fingerprint`, and `Fingerprint` depended on all four broken pieces. The
+function would have thrown on the first copy of the first item in the product —
+found here, before it could become a "dedupe silently does not work" mystery.
+The new verification script is `stage0_probe_normalize2.ahk`, whose output is
+`stage0_probe_normalize2.txt`.
+
+**Lesson.** A library that is never called is not tested, and "it is only a
+helper" is how four defects in twenty lines survived. Every file in
+`stage0_lib` needs at least one script that actually executes each function.

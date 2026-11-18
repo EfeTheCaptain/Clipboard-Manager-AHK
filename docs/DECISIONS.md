@@ -474,3 +474,56 @@ indexes the plain text only.
 published is worth its disk cost on very large HTML payloads — Google Sheets
 published up to 68 KB of HTML in T1 — is a size question for T9, not a
 behavioural one.
+
+---
+
+## D27 — Images are stored exactly as copied, never re-encoded; over 10 MB is a placeholder
+
+**Decision.**
+
+1. The stored bytes are **the bytes the source application published**, with the
+   format id that identifies them. No re-encoding, no resizing, no conversion to
+   PNG, no metadata stripping. This application is a clipboard history, not an
+   image converter.
+2. Preference order when a source publishes more than one image
+   representation: **registered `PNG` first**, then `CF_DIBV5`, then
+   `CF_DIB` / `CF_BITMAP`.
+3. An image larger than **10 MB** is stored as a placeholder item whose text is
+   `[IMAGE] size >10mb`, with **no preview**. It still appears in the history.
+4. Transparency is a hard requirement, not a cosmetic preference. The owner's
+   words: a transparent logo coming back with a black box "is unacceptable".
+
+**Why this order, and what it fixes.** Windows usually offers an image in up to
+three forms at once, and only one of them is a real file:
+
+| Format | What it actually is | Transparency |
+|---|---|---|
+| registered `PNG` | a complete PNG file | **carried in the bytes** |
+| `CF_DIBV5` | raw bitmap, 32-bit, no file header | only if the source set a real alpha mask; the 4th byte is often padding |
+| `CF_DIB` / `CF_BITMAP` | older raw bitmap | cannot carry alpha |
+
+The black-box failure has one cause: choosing a bitmap format when a PNG was
+available, or decoding and re-encoding with an encoder that ignores alpha.
+Preferring PNG and never re-encoding removes both. Nothing errors when
+transparency is lost, which is why it belongs to a measured test (T4), not to
+inspection.
+
+**The honest exception, stated plainly.** Not every source publishes PNG. MS
+Paint publishes only a bitmap. In that case "store exactly as copied" still
+holds — the bitmap bytes are stored with their format id and republished as the
+same format on paste — but there is no alpha channel in the source to preserve,
+so the question does not arise. What we must never do is convert a PNG into a
+bitmap or a bitmap into a re-encoded PNG and call the result "as copied".
+
+**Open question this decision does not answer.** What should paste do for an
+item stored as the >10 MB placeholder? Candidates: refuse with a message, or
+paste the placeholder text. Not decided here; it is a small, isolated question
+that does not change the storage design.
+
+**What T4 must prove.** That a transparent image copied from a real application
+and pasted back still has its alpha channel, byte for byte, and that the
+round-trip path reports which representation was chosen. Evidence comes from the
+owner's existing transparent logos, Photopea exports copied from a browser, and
+a generated transparent PNG pushed onto the clipboard by our own emitter. MS
+Paint is included as the bitmap-only case, and the report says openly that
+Photoshop and Paint.NET were not available on this machine.

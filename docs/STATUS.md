@@ -267,6 +267,20 @@ operating system, and must not be reported as a pass.
 
 ---
 
+## Shared library state
+
+| File | Executed by a test? | State |
+|---|---|---|
+| `stage0_lib/SQLite.ahk` + `prepared.ahk` | yes, T5 and T7 | used for every measurement |
+| `stage0_lib/hash.ahk` | yes, `stage0_probe_normalize2.ahk` | **was unusable** — four defects (F39). Now: known-answer vectors PASS, CRLF/LF fingerprints equal, indentation changes the digest, UTF-8 byte counts correct |
+| `stage0_lib/client.ahk`, `database.ahk`, `window.ahk`, `imageput.ahk`, `utils.ahk` | **no** | written early, never executed. `utils.ahk` does not even parse (it fails at line 382). F39 is the lesson: untested helper code hides defects until they matter |
+
+`hash.ahk` was the file duplicate detection depends on, and it would have thrown
+on the first copy the product ever saw. The remaining unexecuted libraries get a
+smoke test before T3 or T4 rely on them, not after.
+
+---
+
 ## Not started
 
 Task numbers follow `stage0_plan.md`. An earlier version of this table used a
@@ -275,7 +289,7 @@ different numbering for T7 and T8; it was wrong and is corrected here.
 | Task | What it covers |
 |---|---|
 | T3 | Format survey (manual, guided) and clipboard ownership across applications |
-| T4 | Image alpha round-trip (MS Paint `CF_DIB` / `CF_DIBV5`, plus a synthetic 32-bit DIB; Paint.NET and GIMP are not installed) |
+| T4 | Image alpha round-trip and stored-bytes fidelity; fixtures are an opaque screenshot, a real transparent logo, a browser-copied Photopea export, and a synthetic 32-bit DIB. Paint.NET and GIMP are not installed; Photoshop was excluded by the owner |
 | T9 | Memory and freezes: working set, heartbeat gaps, 4K screenshot + 50 MB text |
 | T10 | Watchdog recovery using a thrown script error |
 | T11 | Crash safety and WER interaction (check `LocalDumps` policy first) |
