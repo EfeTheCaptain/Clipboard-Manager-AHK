@@ -142,7 +142,57 @@ They have different fixes, so they must never be reported as one "loss rate".
 
 ---
 
-## 5. Reporting rules
+## 5. T5 - SQLite, search, privacy, space
+
+**What it measures.** Four separate questions, each with its own script,
+because they have different failure modes:
+
+| Question | Script | Raw output |
+|---|---|---|
+| Insert, lookup and search cost at 5k / 20k / 50k rows | `stage0_t5_perf.ahk` | `stage0_t5_perf_report_<rows>k.txt` |
+| Is deleted text still on disk? | `stage0_t5_sd.ahk` + `stage0_t5_sd_scan.ps1` | `stage0_t5_sd_scan_run*.txt` |
+| Does deleting give space back? | `stage0_t5_vacuum.ahk` | `stage0_t5_vacuum_report.txt` |
+| Tokenizers and Turkish matching | `stage0_t5_token.ahk` | `stage0_t5_token_report.txt`, `stage0_t5_turkish.csv` |
+| Search cost with a result limit | `stage0_t5_limit_probe.ahk` | `stage0_t5_limit_report.txt` |
+| FTS5 prefix index trade-off | `stage0_t5_prefix_probe.ahk` | `stage0_t5_prefix_report.txt` |
+
+**Statements use prepared statements, not the wrapper's `Exec`.** `Exec` is
+unusable for real content (F28). This is not a change of library or database:
+same `sqlite3.dll`, same wrapper module, using the C API the wrapper does not
+expose. It is also what a shipping application would do, so the numbers are
+representative rather than inflated by a library defect.
+
+**Validity rules for T5.**
+- Every variant must receive byte-identical rows. The generator seed is reset
+  per variant, and identical database size is the check (F31).
+- Fixture generation must not be reported as database cost. Each fill reports
+  wall time per row and bind+step+reset separately, labelled (F32).
+- An engine comparison must return the same rows on both sides, otherwise it
+  compares two different queries (F33).
+- A library call that is not the one under test must not be in the timed path.
+  `PRAGMA` and `DDL` go through `Exec`; inserts and queries never do.
+- Configurations that produce differences smaller than the run-to-run spread
+  are reported as indistinguishable, not as a winner.
+
+**Why the deleted-text test leaves the connection open.** A clean close
+checkpoints and removes the log, which would destroy the evidence. Exiting with
+the connection open reproduces crash, kill and power-loss state, and is the
+worst case a user can actually be in.
+
+**Why raw bytes are scanned in PowerShell, not AutoHotkey.** An AutoHotkey
+string ends at the first NUL byte and a database page is full of them, so a
+text search would silently truncate. The scan reads fixed-size chunks,
+converts each byte to exactly one character with the Latin-1 encoding, and
+overlaps chunks by the marker length. Every configuration with a hit in the log
+also serves as a positive control that the scan works.
+
+**Why the FTS5 setting is read back.** The report states the value the engine
+actually has (`items_fts_config`), not the value the test asked for. This is
+what caught the default that does not clean up.
+
+---
+
+## 6. Reporting rules
 
 - **State what was not tested.** A case that was not exercised is reported as
   "not exercised", never as a pass.
@@ -160,7 +210,7 @@ They have different fixes, so they must never be reported as one "loss rate".
 
 ---
 
-## 6. How to invalidate a run
+## 7. How to invalidate a run
 
 Any of these makes a run unusable, and the run is repeated rather than
 explained away:

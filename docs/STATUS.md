@@ -116,15 +116,54 @@ summary). All figures above were recomputed from raw logs by
 
 ---
 
-## T5 — SQLite: PARTIAL
+## T5 — SQLite: COMPLETE
 
-Library and patched wrapper verified by a full round trip: open, CREATE,
-INSERT, SELECT returning 1 row and 2 headers, read-back correct, close — all
-returning 0. SQLite reports version 3.50.4 from the loaded DLL.
+Library and patched wrapper verified by a full round trip. SQLite 3.50.4, FTS5
+enabled, 64-bit. All numbers below are in `stage0_t5_findings.txt`; the raw
+logs are `stage0_t5_perf_report_*`, `stage0_t5_sd_scan*`,
+`stage0_t5_vacuum_report`, `stage0_t5_token_report`, `stage0_t5_limit_report`,
+`stage0_t5_prefix_report`.
 
-**Not yet done:** the actual write and search latency benchmark against a
-realistic history size, including index behaviour for large text. This is the
-next task.
+| Measurement | Result |
+|---|---|
+| Durable single insert (fsync included) | 0.95–1.04 ms median, 3.3 ms worst, flat from 5k to 50k rows |
+| Insert inside a transaction | 45–54 µs per row, slight rise from 5k to 50k |
+| Duplicate lookup on a hash index | 2.5–2.9 µs median |
+| FTS5 two words, 50k rows | 1.46 ms; zero-hit queries 29 µs |
+| LIKE scan, 50k rows | 287–474 ms for every shape tested |
+| FTS5 one-char prefix, 50k, LIMIT 50 | 13.1 ms without a prefix index, **55.6 µs with `prefix='1'`** |
+| Disk, 50k rows | 416.9 MB settled (842 bytes/row) |
+
+**Variant comparison is a null result, and that is reported as one.**
+`auto_vacuum` and `secure_delete` produced differences no larger than the
+run-to-run spread on byte-identical data, so neither changes bulk insert cost
+measurably. `auto_vacuum=INCREMENTAL` costs about 4% disk per row.
+
+**Privacy finding, and it changes the specification.** Deleted text was
+searched for in the raw bytes of the database and its log:
+
+- Before a checkpoint the text is **always** in `<db>-wal`, in every
+  configuration, including `secure_delete=ON`.
+- `secure_delete=ON` alone is not enough: the FTS5 index keeps the token.
+- FTS5's `secure-delete` default on this build does **not** clean up; it must
+  be set explicitly to 1, and it is a runtime command, not a table option.
+  Only `secure_delete=ON` **plus** explicit FTS5 `secure-delete=1` left
+  nothing behind, and only when followed by a checkpoint.
+
+**Space.** `auto_vacuum=NONE` never shrinks (18.5 MB stayed 18.5 MB after
+deleting 1000 of 4000 rows). `auto_vacuum=INCREMENTAL` shrank at the delete
+plus checkpoint with no `incremental_vacuum` call needed. A full VACUUM also
+works. The plan's "nearly one-way" note is wrong here: the mode is reversible,
+at the cost of a full VACUUM each way.
+
+**Turkish search.** `unicode61 remove_diacritics 2` matched 16 of 18 query
+cells; the two failures are both the dotless `ı`, which no diacritic rule can
+fold to `i`. Trigram matched 8 of 18, costs 2.3× the disk, and silently
+returns **zero rows** for a one-character prefix query instead of failing.
+
+**Tooling cost.** The wrapper's `Exec` is unusable for inserts (10 KB did not
+return in 170 s — see F28); `stage0_lib/prepared.ahk` provides prepared
+statements against the same DLL.
 
 ---
 
@@ -185,3 +224,15 @@ These came out of measurement and are not decided yet:
 5. **Licence provenance.** The MIT text is now vendored, but the copyright
    year and upstream commit are unrecorded. Both must be established from
    upstream before redistribution. ImagePut is not vendored at all yet.
+6. **Should the first keystroke use an FTS5 prefix index?** Without one, a
+   one-character search at 50k rows costs 13.1 ms with a result limit, close
+   to the 15 ms budget. With `prefix='1'` it costs 55.6 µs, for +4.2% disk and
+   +6.9% insert cost. Measured, not decided.
+7. **Is deletion allowed to cost a checkpoint?** Deleting an item only removes
+   it from disk once the log is checkpointed, so "delete means gone" requires a
+   checkpoint after deletion. That has a cost and a timing policy that has not
+   been decided.
+8. **Turkish dotless i.** No tokenizer setting can make `isik` find `ışık`.
+   Application-level folding of U+0131 and U+0130 to `i`, applied to both
+   stored text and queries, would fix it and would also make ASCII-only typing
+   work for every Turkish word tested. Not decided.

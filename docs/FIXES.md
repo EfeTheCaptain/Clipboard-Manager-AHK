@@ -400,3 +400,142 @@ everything from the raw logs, which is now `stage0_t2_analyze.ps1`.
 **Lesson.** A locale-dependent decimal separator silently corrupts any CSV
 that also uses commas as delimiters. Never trust a generated summary that was
 not re-derived from raw data.
+
+---
+
+## I. Defects found in the SQLite wrapper (T5)
+
+### F28 — The wrapper's `Exec` backtracks catastrophically on large SQL literals
+
+**Symptom.** A bulk insert of clipboard-sized rows never finished. The
+process sat inside the first insert with no error and no output.
+
+**Measurement.** An insert through `Exec` carrying text of a given size:
+
+| Text in the statement | `Exec` time |
+|---|---|
+| 200 B | 3.2 ms |
+| 2 KB | 3.6 ms |
+| 10 KB | **did not return within 170 s** |
+
+At 200 B the cost alone already exceeds a 15 ms per-copy budget, on an
+operation that should take microseconds.
+
+**Cause.** `SQLite.Exec` calls `CreatesTable(sql)`, which runs a pattern match
+over the **whole** statement text on every call to decide whether the statement
+returns rows. With a long literal the alternation in that pattern backtracks
+combinatorially. The engine was never involved.
+
+**Fix.** `stage0_lib/prepared.ahk` adds a small prepared-statement class
+against the same `sqlite3.dll`, using the exported C API the wrapper does not
+wrap: prepare, bind text/int, step, reset, clear bindings, read columns.
+Measured after the change: a 100 KB insert takes 1.27 ms and round-trips at
+exact length.
+
+**Verified.** Yes. `stage0_t5_probe3.ahk` inserts 200 B / 2 KB / 10 KB /
+100 KB and reads every length back exactly.
+
+**Lesson.** A library that is "verified by a round trip" is verified only for
+the statement sizes used in that round trip. The T5 smoke insert used a short
+literal and passed; the same call with real content was unusable.
+
+### F29 — In AutoHotkey v2, a semicolon preceded by a space ends a string
+
+**Symptom.** `Missing "` ("unterminated string") on a line that plainly had
+balanced quotes:
+
+```
+msg := "mode change: after PRAGMA auto_vacuum=INCREMENTAL -> " x " ; after VACUUM -> " y
+```
+
+**Cause.** A semicolon that is preceded by whitespace starts a comment, and
+this applies **inside a quoted string** as well. Isolated with minimal probes:
+
+| Statement | Result |
+|---|---|
+| `msg := "abc; def"` | OK — `abc; def` |
+| `msg := "abc ;def"` | parse error |
+| `msg := "abc ; def"` | parse error |
+| `msg := "a" x "; b"` | OK |
+
+The rule is about the character before the semicolon, not about being outside
+quotes.
+
+**Fix.** Do not put ` ; ` in a string. Writing `and` instead of `;` in report
+labels removed the problem. All scripts were then scanned for the pattern.
+
+**Lesson.** An unterminated-string error can point at a line whose quotes are
+balanced; the parser stopped early. Read the message as "something before this
+point ended the string", not "this line has an odd number of quotes".
+
+### F30 — An unhandled AutoHotkey error looks exactly like an infinite hang
+
+**Symptom.** A script was killed after 5 minutes with no output at all, twice,
+and the first conclusion was "SQLite hangs on this schema". The file sizes on
+disk showed only the first few pages written, which looked like a database
+deadlock.
+
+**Cause.** The script had thrown. AutoHotkey displays an error dialog and waits
+for a human, and a process started with `Start-Process` or `&` from PowerShell
+shows nothing on the console. The "hang" was a modal window.
+
+**Fix.** Run with `/ErrorStdOut`, and when a measurement script is expected to
+finish in seconds, start it with a bounded `WaitForExit` and report "still
+running after N s" rather than waiting forever. The actual defect then appeared
+immediately: `SQLITE_ERROR (1)` from an invalid `CREATE VIRTUAL TABLE` option.
+
+**Lesson.** Rule out a dialog before concluding that a library is hanging.
+"Nothing happened for five minutes" and "a window is waiting for a click" look
+identical from a terminal.
+
+## J. Measurement defects found in my own T5 benchmark
+
+These are recorded because each one would have produced a publishable number
+that was wrong.
+
+### F31 — Every variant received different data
+
+**Symptom.** The four `auto_vacuum`/`secure_delete` variants produced different
+matching row counts (4224, 4259, 4298, 4234) on what was supposed to be the
+same corpus.
+
+**Cause.** The pseudo-random generator's state carried over from one variant to
+the next, so each variant was filled with different rows. Timing and file size
+then compared nothing.
+
+**Fix.** Reset the seed before each variant, and use identical-file-size as the
+check: `av_none` and `sd_off` now both produce 877 000 640 bytes at 50k rows.
+Identical size is strong evidence of identical content.
+
+**Lesson.** When comparing configurations, prove the input was identical before
+comparing the output. A different result is worthless until the input is
+proven the same.
+
+### F32 — Fixture generation was being reported as insert cost
+
+**Symptom.** Bulk fill appeared to cost 270 µs per row, which is 60× the cost
+of a durable single insert.
+
+**Cause.** The timer wrapped the whole loop, including generating up to 100 KB
+of fake text per row.
+
+**Fix.** Time the bind+step+reset separately and report both, labelled. Insert
+cost is 45–54 µs; the rest was the fixture.
+
+**Lesson.** In a benchmark that must create its own data, the data creation is
+part of the measurement unless it is explicitly excluded and reported.
+
+### F33 — The LIKE comparison query did not mean what the FTS query meant
+
+**Symptom.** The one-character prefix comparison returned 435 rows for FTS5 and
+38 for LIKE, and the timings were compared anyway.
+
+**Cause.** `MATCH 'w*'` matches any token beginning with `w`. `LIKE 'w%'`
+matches only text that begins with `w`. Two different questions.
+
+**Fix.** Use `text_content LIKE 'w%' OR text_content LIKE '% w%'`, which
+brings both to 435 rows, so the remaining difference is engine behaviour
+rather than a different query.
+
+**Lesson.** Before reporting that engine A beats engine B, confirm both
+returned the same rows. A row-count column in the results makes this visible.

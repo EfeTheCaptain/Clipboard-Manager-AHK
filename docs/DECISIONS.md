@@ -332,3 +332,55 @@ Go, C#, or a sidecar process.
 **Why.** All three apparent "SQLite is unreliable" faults were defects in our
 own code (see F6–F8). Changing the platform would have hidden the defects and
 cost a rewrite while keeping them.
+
+**Extended at T5.** The same rule applied again. T5 found that the wrapper's
+`Exec` cannot be used for real content (F28). The response was to add the
+missing prepared-statement calls against the same `sqlite3.dll`, not to change
+database, language or process model. The measurements then became usable, and
+the wrapper itself was still used for `PRAGMA` and schema work.
+
+---
+
+## D22 — Deletion must be proven in the file, not in the query
+
+**Decision.** Any claim that a deleted clipboard item is really gone is made
+only after scanning the raw bytes of the database and its write-ahead log for
+the content. A query returning no rows is not evidence.
+
+**Why.** Measured at T5, a deleted item survived in the log in every
+configuration, including with `secure_delete=ON`, and it also survived in the
+database file after a checkpoint unless the FTS5 index was separately told to
+delete securely. A test that only ran `SELECT` and saw zero rows would have
+"passed" while the secrets were still on disk.
+
+**Consequences.**
+- The settings are `PRAGMA secure_delete=ON` and FTS5 `secure-delete=1`, set
+  explicitly, because the FTS5 default on this build does not clean up.
+- A checkpoint after deletion is part of the requirement, not housekeeping.
+- The scan is a separate step with its own script, and it is repeated once to
+  prove the result is stable.
+
+---
+
+## D23 — A comparison is only valid if both sides return the same rows
+
+**Decision.** Search engine comparisons report the row count returned by each
+side, and a comparison with different counts is treated as broken rather than
+as a result.
+
+**Why.** The first version compared FTS5 `MATCH 'w*'` against
+`LIKE 'w%'` — 435 rows against 38. The timings were meaningless (F33). A row
+count column in every results table makes the mistake visible instead of
+plausible.
+
+---
+
+## D24 — Differences smaller than the run-to-run spread are not reported as wins
+
+**Decision.** When two configurations differ by less than the observed spread
+between repeats on identical data, the report says they are indistinguishable.
+
+**Why.** At 50k rows `sd_off` measured 305.9 µs per row where `av_none`
+measured 289.8 µs, on byte-identical data — a 5.5% difference with no
+mechanism behind it. Publishing that as "secure_delete is 5% slower" would have
+been a fabricated finding.
