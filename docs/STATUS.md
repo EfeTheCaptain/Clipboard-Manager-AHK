@@ -273,11 +273,17 @@ operating system, and must not be reported as a pass.
 |---|---|---|
 | `stage0_lib/SQLite.ahk` + `prepared.ahk` | yes, T5 and T7 | used for every measurement |
 | `stage0_lib/hash.ahk` | yes, `stage0_probe_normalize2.ahk` | **was unusable** — four defects (F39). Now: known-answer vectors PASS, CRLF/LF fingerprints equal, indentation changes the digest, UTF-8 byte counts correct |
-| `stage0_lib/client.ahk`, `database.ahk`, `window.ahk`, `imageput.ahk`, `utils.ahk` | **no** | written early, never executed. `utils.ahk` does not even parse (it fails at line 382). F39 is the lesson: untested helper code hides defects until they matter |
+| `stage0_lib/utils.ahk` | yes, `stage0_probe_utils.ahk` | **did not load at all**, then six functions failed at runtime (F40, F41). Now smoke-tested end to end: QPC, EnvInfo including both real monitors, ClipFmt names, RingBuffer wraparound, ProcInfo, SingleInstance, Heartbeat, argument helpers |
+| `stage0_lib/capture.ahk`, `database.ahk`, `window.ahk`, `client.ahk`, `utils2.ahk`, `watchdog.ahk`, `crash.ahk` | **no** | written early, never executed |
 
 `hash.ahk` was the file duplicate detection depends on, and it would have thrown
-on the first copy the product ever saw. The remaining unexecuted libraries get a
-smoke test before T3 or T4 rely on them, not after.
+on the first copy the product ever saw. `utils.ahk` was worse: it did not
+compile, and it is included by the capture, database and window libraries — so
+T3 and T4 would have failed on the first run with a parse error rather than a
+result.
+
+Every remaining unexecuted library gets a smoke test before a task depends on
+it, not after. This is now the standing rule, not a one-off.
 
 ---
 

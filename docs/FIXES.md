@@ -676,3 +676,82 @@ The new verification script is `stage0_probe_normalize2.ahk`, whose output is
 **Lesson.** A library that is never called is not tested, and "it is only a
 helper" is how four defects in twenty lines survived. Every file in
 `stage0_lib` needs at least one script that actually executes each function.
+
+### F40 - `utils.ahk` could not be loaded at all: three faults, all from never being executed
+
+**Symptom.** `#Include stage0_lib\utils.ahk` failed with
+`Missing "propertyname:" in object literal`, then after that was fixed, with
+`Property is read-only. Specifically: count`, then with
+`Syntax error. Specifically: ?? ""`.
+
+**Cause 1.** `EnvInfo.Collect` used an arrow function whose body was a block:
+
+```
+EnumDisplayMonitors(0, 0, (hm, hdc, rect, lparam) => {
+    count++
+    ...
+})
+```
+
+An arrow function's body must be a single expression. A `{ ... }` there is
+parsed as an object literal, and `count++` is not a property name. The helper is
+now a named function, `MonitorEnumProc`, and the callback address is created
+explicitly with `CallbackCreate`.
+
+**Cause 2.** A class field named `count` next to a method named `Count()`.
+AutoHotkey compares identifiers case-insensitively, so the class body declares
+the same name twice and fails with "Property is read-only". The field is now
+`filled`.
+
+**Cause 3.** `Array.Join` does not exist in AutoHotkey v2 — the same mistake as
+F39's `String.Split`. `EnvInfo.WriteReport` called `lines.Join("`n")`. Replaced
+with a small `JoinLines()` helper.
+
+The reported `?? ""` syntax error was in `A_Args[i+1] ?? ""`. Whatever the
+parser's objection, the expression is unclear even when accepted, because it
+silently returns an empty string for a missing argument. It is now an explicit
+bounds check.
+
+**Why all three survived.** `utils.ahk` was included by `capture.ahk`,
+`database.ahk` and `window.ahk`, none of which any test ran. The file had never
+been loaded by the runtime, so a parse error could sit there indefinitely. A
+smoke test (`stage0_probe_utils.ahk`) now executes every public function in the
+file and writes the result to `stage0_probe_utils.txt`.
+
+### F41 - Six `utils.ahk` functions threw or returned wrong values when finally run
+
+None of these are style issues; each one made a documented capability fail.
+
+1. **`ClipFmt.GetName` never returned a name.** It tested `names.Count()`, but
+   `Map.Count` is a property, not a method — *"This value of type Map has no
+   method named Count"*. Now `names.Count`, and `_Init` also resets the map so a
+   second call cannot see stale contents. Verified: 13 → `CF_UNICODETEXT`,
+   17 → `CF_DIBV5`, 15 → `CF_HDROP`.
+2. **The monitor list was always `"?"`.** `DescribeMonitors` threw, `EnvInfo`
+   caught it, and the environment report quietly lost the monitor block. Two
+   causes: the callback problem above, and `NumPut(40, mi, 0, "UInt")`, which is
+   the v1 argument order. v2 is `NumPut(type, value, target, offset)`. Verified
+   against this machine's real layout: `Monitor 1: -1920,0 1920x1200` and
+   `Monitor 2: 0,0 2560x1440`.
+3. **`ProcInfo.GetName` always returned `pid:NNNN`.** It asked for
+   `SplitPath(path).Name`, which does not exist; `SplitPath` returns an array.
+   Verified: returns `AutoHotkey64.exe`.
+4. **`Heartbeat.Start` threw "Invalid callback function".** `Heartbeat._Tick`
+   used as a value is not a callable object; `ObjBindMethod` is. `Stop` now
+   passes the *same* bound object back to `SetTimer`, because a fresh
+   `ObjBindMethod` is a different object and would leave the timer running.
+5. **`RingBuffer` threw "Invalid index" on the first push.** AutoHotkey v2
+   arrays cannot be extended by index assignment — `a := [], a[1] := "x"` is
+   rejected; only `Push` grows an array. Separately, `Class.field[i] := x` is
+   rejected even when the index exists, because the field resolves as a
+   property; assignment has to go through a local reference to the array.
+   Verified: four pushes into a three-slot buffer keep `b, c, d` and drop `a`.
+6. **`QPC` is fine.** Recorded here so the measurement is not misread: `Sleep 10`
+   measured between 3 ms and 19 ms across runs. That is `Sleep`'s granularity,
+   not the timer's; `QPC.ResolutionUs()` reports 0.100 µs. Nothing in the tests
+   uses `Sleep` for timing.
+
+**Lesson, stated as a rule for the rest of Stage 0.** A `try { } catch { ... }`
+that substitutes `"?"` hides exactly this class of fault. The smoke test writes
+both the value and the exception message, so a suspicious `"?"` is visible
+instead of plausible.
