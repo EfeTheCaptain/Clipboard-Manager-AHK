@@ -751,3 +751,91 @@ is a later decision, taken after the converter has run on real copies.
 formatting-aware target installed here. No desktop word processor exists on this
 machine, so "a table arrives as a table in Word" remains an expectation, not a
 measurement. It is recorded as such rather than claimed.
+
+---
+
+## D32 - Two HTML representations exist; store the Windows one, never both
+
+**The finding.** Chromium publishes HTML one way. Waterfox (Firefox-lineage)
+publishes it **twice in the same copy**, measured on a real copy:
+
+| Format | Bytes | Encoding | What it holds |
+|---|---|---|---|
+| `HTML Format` | 1097 | UTF-8 | the Windows standard, a header stating the fragment's start and end offsets, then the fragment |
+| `text/html` | 1712 | UTF-16 | the fragment alone, no header |
+
+Both decode to the same 855 characters of markup.
+
+**Why this matters.** D26 says "keep every text-shaped format". Applied literally
+here it would store the same paragraph twice, doubling disk cost and producing
+two history entries that look identical to the user. The wording was wrong.
+
+**Decision.**
+
+1. When `HTML Format` is present, it is the one that is kept. It is the format
+   every Windows application understands, and it states its own fragment
+   boundaries instead of requiring them to be inferred.
+2. `text/html` is used **only** when `HTML Format` is absent. It is a genuine
+   fallback, not a second copy.
+3. The two are never both stored for one item.
+4. Browser-private formats are ignored, on the same rule already applied to
+   Chromium's: `DataObject`, `text/_moz_htmlcontext`, `text/_moz_htmlinfo`,
+   `text/x-moz-url-priv` and `Ole Private Data` are internal machinery, not
+   content, and cannot be restored meaningfully.
+
+**Correction to D26's wording.** "Keep every text-shaped format" means every
+format that carries content the user could reasonably want back. A format that
+carries the same content as another is not kept twice; a format that carries
+internal state is not kept at all.
+
+**Evidence for the byte-stability rule, now from two engines.** Three Waterfox
+copies, the third after a page reload, produced identical bytes: same text hash,
+same HTML hash, same 1097-byte size, same fragment hash. The wrapper variation
+D28 was written to tolerate has now failed to appear in Chromium and in
+Firefox-lineage both.
+
+---
+
+## D33 - A relative link is resolved from the page address, and a browser's own answer is trusted
+
+**The requirement.** A stored item must be self-contained: pasting it later must
+not depend on the page still existing at the same address, and a relative link
+must point where it pointed when copied.
+
+**Decision.** At copy time a relative `href` is completed against the page
+address. If the browser has already produced an absolute address, that address is
+trusted and left alone.
+
+**Why trust the browser's answer.** Measured: Waterfox, copying from a local file
+page, rewrote `/relative/page` into `file:///relative/page`, losing the drive and
+folder. That is wrong for a local file, but it is what the browser would have done
+had the user clicked the link, so it is what the paste must reproduce. Second-
+guessing it would mean inventing an address the browser never intended. On a real
+web page the same link resolves correctly against the site.
+
+**The consequence, stated plainly.** If a browser produces a wrong absolute
+address, we store it wrong. This is a limitation accepted rather than a defect
+that can be fixed on our side.
+
+**Where it is still open.** Not yet tested against a real web page in Waterfox,
+only a local file, so the normal case is inferred rather than measured.
+
+---
+
+## D34 - Corrected: whitespace between tags is not content
+
+Found while converting real Waterfox markup, after the converter had already
+passed every synthetic test.
+
+Browsers write markup with newlines and indentation between tags. Treating that
+whitespace as text put stray spaces inside lists and table cells:
+
+    <ul><li>first bullet</li> <li>second bullet</li> </ul>
+
+**Rule.** A run of whitespace that sits between two tags is discarded. A run that
+sits between two pieces of text, or between inline elements, is kept as a single
+space, because `<b>bold</b> <i>italic</i>` genuinely needs that space to render as
+two words.
+
+A related correction: a table caption now ends a line of its own in the plain
+version, instead of running into the first row.

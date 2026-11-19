@@ -822,3 +822,44 @@ script. Both forms work separately; one expression must use one or the other.
 Reformatted to `Format()` with placeholders, which also made the output easier to
 read.
 
+### F48 - Stray whitespace between tags produced broken list and table markup
+
+The converter passed twelve synthetic documents and a browser paste test, then
+produced wrong output on the first real Firefox-lineage copy. Browsers write
+markup with newlines and indentation between tags; the converter treated that
+whitespace as text and emitted it:
+
+    <ul><li>first bullet</li> <li>second bullet</li> </ul>
+    <td>alpha</td><td> 1</td>
+
+**Why the synthetic tests missed it.** Every test string was written by hand as
+one continuous run of markup with no whitespace between tags. The tests were
+cleaner than real input, which is exactly the gap a second source exposes.
+
+**Fix.** Whitespace between two tags is discarded; whitespace between two words
+or two inline elements is kept as one space, because `<b>bold</b> <i>italic</i>`
+needs it. A table caption also now ends its own line in the plain version.
+
+**Related, and not a defect:** a comparison printed `ol=0`, which looked like
+numbered lists being lost. The count searched for the exact string `<ol>`, and
+the browser writes `<ol start="7">`. The measuring code was wrong, not the
+converter. Recorded because a wrong result that looks like a real fault costs
+time if it is not labelled.
+
+### F49 - Screen capture by window coordinates recorded the wrong window
+
+Used to check whether a test page had loaded. The image came back showing an
+unrelated application, because capturing a screen region records whatever is on
+top at those coordinates, not the window whose handle was used to get them.
+
+**Rule for the rest of Stage 0: no screen capture.** A test decides success by
+reading data - the clipboard, a window title, a file - never by looking at pixels.
+This is also the safer default: a desktop capture can record anything that
+happens to be open.
+
+**What replaced it.** The driver copies once, then reads the clipboard back and
+checks for a phrase that exists only in the fixture page. Only when that phrase
+appears are the measured copies taken. That proves the page loaded using the same
+mechanism the test is about.
+
+

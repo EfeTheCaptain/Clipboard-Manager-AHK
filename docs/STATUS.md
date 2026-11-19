@@ -310,6 +310,35 @@ Evidence: `stage0_tidy_findings.txt`, `stage0_tidy_test.txt`,
 
 ---
 
+## T3 - format survey: Chromium and Firefox-lineage both measured
+
+Two engines, because one proves nothing about the other.
+
+| | Brave / Chromium | Waterfox / Firefox-lineage |
+|---|---|---|
+| formats published | 7 | **11** |
+| HTML representations | one (`HTML Format`) | **two** (`HTML Format` + `text/html`) |
+| private formats | 2 (RFH token, source URL) | **5** (DataObject, htmlcontext, htmlinfo, url-priv, Ole Private Data) |
+| byte-stable across repeats | yes, x4 including tab switch | yes, x3 including page reload |
+| relative links rewritten by browser | no | yes, to a local-file address |
+| copies recorded | 4 Brave + 1 OpenCode | 3 |
+
+Decision D32 changed the storage rule as a result: the Windows standard HTML is
+kept, `text/html` is only a fallback, never both.
+
+**Two converter defects were found only by real Firefox markup** (F48), after the
+converter had already passed every synthetic test. Both fixed; 12 of 12 synthetic
+tests and the browser paste test re-run and still pass.
+
+**Not yet covered:** a real web page in Waterfox (only a local file), dragging a
+selection across table cells, and the remaining T3 sources - Explorer, Notepad3,
+MS Paint, an image copy, and a source application that exits immediately.
+
+Evidence: `stage0_waterfox_findings.txt`, `stage0_t3_survey.csv`,
+`stage0_t3_survey.txt`, `stage0_waterfox_converted.txt`.
+
+---
+
 ## Not started
 
 Task numbers follow `stage0_plan.md`. An earlier version of this table used a
@@ -317,7 +346,7 @@ different numbering for T7 and T8; it was wrong and is corrected here.
 
 | Task | What it covers |
 |---|---|
-| T3 | Format survey (manual, guided) and clipboard ownership across applications |
+| T3 | Format survey - **Chromium and Firefox-lineage measured**; remaining sources: Explorer, Notepad3, MS Paint, an image copy, and a source application that exits immediately. Also a real web page in Waterfox rather than a local file |
 | T4 | Image alpha round-trip and stored-bytes fidelity; fixtures are the owner's nine transparent PNGs in `stage0_fixtures/` (five 512×512 with a full alpha gradient, four 64–70 px icons), a Photopea export copied from a browser, a synthetic 32-bit DIB, and a handle-only push. Paint.NET and GIMP are not installed; Photoshop was excluded by the owner |
 | T9 | Memory and freezes: working set, heartbeat gaps, 4K screenshot + 50 MB text; also confirms that images on disk are not loaded into memory, and measures the 2 GB cleanup path |
 | T10 | Watchdog recovery using a thrown script error |
