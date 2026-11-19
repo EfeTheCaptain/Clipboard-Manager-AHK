@@ -330,12 +330,55 @@ kept, `text/html` is only a fallback, never both.
 converter had already passed every synthetic test. Both fixed; 12 of 12 synthetic
 tests and the browser paste test re-run and still pass.
 
+**The first real-page run failed and was not a measurement.** The logger died on
+the Wikipedia page with `0xc0000374` (heap corruption) and captured nothing. The
+cause was a one-byte overflow in the shared hash helper, not in the clipboard
+reading: `StrPut` writes a terminating null, and the buffer had no room for it
+(F50). Fixed, and the logger then read synthetic 4 MB and 16 MB pages without
+incident. The three copies still have to be taken again; until then there is no
+real-page evidence for Waterfox.
+
 **Not yet covered:** a real web page in Waterfox (only a local file), dragging a
 selection across table cells, and the remaining T3 sources - Explorer, Notepad3,
 MS Paint, an image copy, and a source application that exits immediately.
 
-Evidence: `stage0_waterfox_findings.txt`, `stage0_t3_survey.csv`,
-`stage0_t3_survey.txt`, `stage0_waterfox_converted.txt`.
+### Real-page run, first usable data
+
+Three copies of `https://en.wikipedia.org/wiki/Firefox`, each after a reload that
+was allowed to finish. 11 formats every time, ~1.2 MB of markup.
+
+| | copy 1 | copy 2 | copy 3 |
+|---|---|---|---|
+| plain text chars | 129 816 | 129 816 | 129 816 |
+| text fingerprint | identical to 2 and 3 | | |
+| markup bytes | 1 202 401 | 1 202 401 | 1 202 401 |
+| markup fingerprint | `7d33ae5a…` | `7d33ae5a…` | `b0098dbf…` |
+| tag counts | same | same | same |
+| link kinds | same | same | same |
+
+- **Relative links are resolved.** 2 862 links: 2 009 already absolute to
+  `en.wikipedia.org`, 2 785 `https:` overall, 59 `http:`, 2 left relative, 1 other.
+  The `file:///` rewriting seen on a local file does not happen on a real address,
+  which settles D33: a browser's own text is kept as published.
+- **Two HTML representations again** (`HTML Format` + `text/html`), so D32 holds
+  on a real page, not just a local file.
+- **Text is byte-identical across all three copies.** That is the important one:
+  repeated copying of the same page produces the same content.
+- **One of the three copies had different markup** with identical text, identical
+  tag counts and identical link kinds. The difference therefore sits in attribute
+  values, which the converter discards - so it cannot create a second entry. Not
+  yet proven by conversion, because the survey records fingerprints only.
+
+An earlier run of the same page produced shrinking sizes: markup 720 962 →
+533 511 → 497 166 bytes, text 81 775 → 81 668 → 81 659 characters. That run
+copied while the page was still loading. Once loading was allowed to finish, the
+size was steady at 1.2 MB. The "unstable" result was a timing artifact of the
+test, not a property of the page.
+
+
+Evidence: `stage0_waterfox_findings.txt`, `stage0_waterfox_realpage_findings.txt`,
+`stage0_wf_realpage_pass1.csv`, `stage0_wf_realpage_pass1.txt`,
+`stage0_waterfox_converted.txt`.
 
 ---
 
@@ -400,3 +443,19 @@ These came out of measurement and are not decided yet:
    index-write time on dense 12 KB rows; no limit costs in proportion to how
    much long content the history holds. A product question, not a measurement
    one.
+10. **When does conversion happen? - NEW, needs a decision.** Conversion of
+   100 KB of markup takes 249 ms and 400 KB takes 3.0 s, measured on this
+   machine after the two fixes in F51 and F52. A real Wikipedia article
+   (1.2 MB) did not finish inside four minutes before those fixes; after them it
+   is still seconds of work. The capture budget is 15 ms, so conversion cannot
+   happen while the user is copying. Three shapes are possible: store the raw
+   bytes at capture and convert when the item is pasted; convert in the
+   background and let the item appear a moment later; or show large items as
+   plain text only. This changes observable behaviour, so it needs a decision
+   rather than a measurement.
+11. **Does a second copy of a large page become a second entry?** Three copies
+   of one article had identical text and identical markup except one, which
+   differed in a way that survived hashing but not tag counting or link kinds.
+   The best guess is attribute values, which the stored form discards - but the
+   survey records fingerprints only, so the claim "one entry, not two" is not
+   yet measured on a page that large.

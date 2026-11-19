@@ -863,3 +863,81 @@ appears are the measured copies taken. That proves the page loaded using the sam
 mechanism the test is about.
 
 
+
+### F50 - Hashing any string wrote one byte past the end of a heap block
+
+The T3 logger died on the first real web page with no output and no exception:
+Windows Error Reporting recorded  xc0000374 (heap corruption) in 
+tdll.dll
+at 11:24:16, about 95 seconds into the run. AutoHotkey cannot catch that with
+try/catch, so the script simply vanished.
+
+**Cause, measured rather than guessed.** StrPut with no Length writes the
+string's terminating null as well as its characters. The shared hash helper
+allocated exactly the payload size:
+
+    size := StrPut(str, "UTF-8") - 1
+    buf  := Buffer(size, 0)
+    StrPut(str, buf.Ptr, "UTF-8")      ; writes size + 1 bytes
+
+One byte landed outside the block on every hash of every string. Small strings
+usually fell into heap rounding slack, which is why months of earlier tests
+never noticed; a multi-megabyte page put the stray byte into the next block's
+header and the heap was corrupted outright.
+
+**Proof.** A scratch check wrote 61 62 63 00 into a 64-byte block for the
+three-character string bc - the null is real. It then hashed 4 KB strings
+through the helper and the process died with exactly  xC0000374, before
+iteration 200.
+
+**Fix.** The string now goes into a block with room for the null, and an
+exact-size copy is taken for hashing. After the change the same check completes
+2 000 x 4 KB and 100 x 1 MB hashes with exit code 0.
+
+**Re-verified end to end:** the logger read a synthetic 4 MB page (6 formats,
+20.9 MB upper bound) and a 16 MB page (6 formats, 83.9 MB upper bound) and
+stopped cleanly, with fragment and canonical hashes recorded for both.
+
+**Why it matters beyond the test harness.** This helper is in the shared
+library, so the same crash would have hit the product the first time a user
+copied a large page. It was not a logger bug.
+
+### F51 - Conversion appended to two growing strings, so it got slower the bigger the page
+
+Measuring conversion against input size showed the cost climbing steeply:
+6 KB in 7 ms, 25 KB in 32 ms, 403 KB in 3 s, and a real 1.2 MB article did not
+finish in four minutes.
+
+**Two genuine causes were found and fixed.**
+
+1. Every write did output .= piece. Appending to a string copies everything
+   already written, so the work was proportional to the square of the output.
+   Output is now collected as pieces and joined once, with a single allocation
+   (`JoinPieces`). A link's words are read back from the pieces written since
+   the link opened, instead of copying the whole text so far per link.
+2. A measuring error, worth recording because it nearly hid the above: the first
+   version of the size check built its own test input with `doc .= paragraph`
+   and so timed its own string building. After the converter was fixed the
+   numbers did not move at all, which exposed the mistake. Only the conversion is
+   timed now.
+
+### F52 - Finding each tag's end cost one function call per character
+
+The converter located the end of a tag by walking the string one character at a
+time with `SubStr(src, k, 1)`. In AutoHotkey each such call costs roughly 6 us,
+so a page full of short tags cost seconds before any real work happened.
+Measured on markup that is nothing but tags: 100 KB took 1.4 s, 400 KB took 12 s,
+and a variant with a space inside each tag took 160 s.
+
+**Fix.** The whole tag is matched in one step, including any `>` inside a quoted
+attribute value. All twelve synthetic tests, the browser paste check, the
+Waterfox conversion and the round trip still pass unchanged.
+
+**What remains, measured after both fixes:** 6 KB in 7 ms, 25 KB in 32 ms,
+100 KB in 249 ms, 403 KB in 3.0 s. Cost per tag rises from about 39 us at 100 KB
+to about 118 us at 400 KB, so the curve is still worse than linear. What is left
+is the price of one interpreted function call per markup token, not another
+single defect; removing it would mean converting differently, not fixing a bug.
+The consequence for the design is in the report and in the open questions: a
+conversion of this size cannot happen inside a 15 ms capture, so when it happens
+has to move.
