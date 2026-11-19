@@ -755,3 +755,70 @@ None of these are style issues; each one made a documented capability fail.
 that substitutes `"?"` hides exactly this class of fault. The smoke test writes
 both the value and the exception message, so a suspicious `"?"` is visible
 instead of plausible.
+
+---
+
+## K. Defects found while building the stored-form converter (Tidy)
+
+### F42 - The Windows HTML parser executes scripts, and a dialog freezes the process
+
+Measured, not suspected. Handing `<div><script>alert(1)</script></div>` to the
+Windows HTML document component froze the process with no output in both
+configurations tried: with an editor-mode flag set first, and without it. Plain
+HTML with no script parsed in 1.85 ms, so the parser itself works; the freeze is
+caused by the content being executed. `alert()` waits for a click, and in a
+clipboard manager nobody is there to click.
+
+Windows' XML parser does not run anything, and rejects real HTML: unclosed `<p>`
+and `<br>` fail with *"End tag 'div' does not match the start tag 'br'"*, and
+`<!DOCTYPE html>` fails with *"DTD is prohibited"*.
+
+**Consequence for the design:** the converter reads markup as text and never
+hands it to a Windows component. The requirement to strip script is therefore
+met before any parsing happens, and no copied content can run inside the app.
+
+### F43 - `LCase` is not an AutoHotkey v2 function
+
+Writing `StrLower` is correct; `LCase` does not exist. The failure arrived as a
+warning dialog that blocked the script *before its first line*, so the log was
+empty and stderr was empty - indistinguishable from a hang. Same family as the
+`#Warn` trap already recorded. Read out through UI Automation, it said
+*"Warning: This local variable appears to never be assigned a value.
+Specifically: LCase"*. A `#Warn` check must therefore be part of any new script's
+first run, not something discovered later.
+
+### F44 - `this.base := x` is not a field assignment
+
+Every AutoHotkey object already has a `base`. Assigning to it calls `ObjSetBase`,
+which expects an object and throws *"Expected an Object but got an empty string"*
+(or "... got a String"). The stack named the line precisely. Renamed to
+`sourceUrl`. The same trap applies to any field named `base`, `class` or another
+built-in property.
+
+### F45 - A function cannot be the replacement in a regular-expression replace
+
+`RegExReplace(s, pattern, SomeFunction)` is rejected: *"Parameter #3 of
+RegExReplace requires a String, but received a Func"*. Numbered character codes
+(`&#65;`, `&#x42;`) are now decoded by a small loop that stitches the pieces
+together, rather than by a callback.
+
+### F46 - A literal bullet character arrived corrupted
+
+The source file contained `E2 80 A2` (the UTF-8 form of a bullet) but the text
+was decoded with a single-byte code page on the way in, so the file held three
+wrong characters. The stored text then carried that garbage. Fixed by building
+the character from its number: `Chr(0x2022)`. Any non-ASCII character that
+matters to output is now written this way, so file encoding cannot corrupt it.
+
+**How this was found:** the test log showed the bullet as `?` characters, which
+looked like a console limitation. Checking the file's actual bytes showed the
+corruption was real, in the source, not in the display.
+
+### F47 - Mixing implicit string joining with the `.` operator is rejected
+
+An expression such as `"a: " Func(x) . " b: " Func(y)` is rejected with a
+parse error about a missing closing bracket, and the message prints the whole
+script. Both forms work separately; one expression must use one or the other.
+Reformatted to `Format()` with placeholders, which also made the output easier to
+read.
+

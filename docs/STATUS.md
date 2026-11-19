@@ -287,6 +287,29 @@ it, not after. This is now the standing rule, not a one-off.
 
 ---
 
+## Stored form (Tidy converter): BUILT, TESTED, ACCEPTANCE-TESTED
+
+The owner's requirement is that a pasted item carries no bold, no colour and no
+clickable links, but keeps tables as tables and keeps bullets and numbering.
+D31 records the decision. `stage0_lib/tidy.ahk` implements it.
+
+| What | Result |
+|---|---|
+| Reads markup without any Windows HTML component | yes - the Windows parser executes script and can freeze the process (F42) |
+| Unit tests, 12 fixed documents | 12 of 12 pass |
+| Real paste into a real browser | PASS: 1 table, 3 rows, 8 cells, 1 bulleted list, 1 numbered list, 4 items |
+| Styling or clickable link surviving that paste | none |
+| Bracketed link address surviving that paste | yes |
+| Conversion time, 6.5 KB page | 1.8 - 2.1 ms |
+| Conversion time, 200-row table | 4.9 - 5.0 ms |
+| Desktop word processor paste | **not tested - none installed on this machine** |
+| Round trip back into an editor | not tested |
+
+Evidence: `stage0_tidy_findings.txt`, `stage0_tidy_test.txt`,
+`stage0_tidy_paste.txt`.
+
+---
+
 ## Not started
 
 Task numbers follow `stage0_plan.md`. An earlier version of this table used a

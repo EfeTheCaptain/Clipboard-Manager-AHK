@@ -700,3 +700,54 @@ user's history through an interface that disappears.
 **What T9 must measure.** Disk growth per item type, so the 2 GB figure can be
 translated into "roughly how many copies is that" for text, tables and images.
 The threshold itself is the owner's, not a measurement result.
+
+---
+
+## D31 - Styling is discarded on paste; tables and lists are kept
+
+**The owner's requirement, in their words.** No clickable links, no bold, no
+colour - but tables must arrive as tables, and bulleted and numbered lists must
+keep their bullets and numbers. A link's address appears in brackets after its
+words.
+
+**Decision.** Every copied item that carries HTML is converted, once, into a
+stored form containing only structure:
+
+1. **Kept:** the words, line breaks, tables (rows, cells, merged cells),
+   bulleted lists, numbered lists with their starting number, preformatted blocks
+   with their indentation.
+2. **Discarded:** bold, italic, colour, fonts, sizes, classes, identifiers,
+   images, and all script, style, iframe and comment content.
+3. **Links:** the words remain and the resolved address follows in brackets. An
+   address that is code (`javascript:`, `vbscript:`, `data:`) is refused, because
+   it is not an address. When the words already are the address, it is not
+   printed twice.
+4. **Relative addresses** are completed against the source page address at copy
+   time, so the stored item is self-contained.
+5. **Two forms, one pass.** The rich and plain versions are produced together, so
+   a target that cannot hold a table still receives a sensible tab-separated
+   fallback rather than something different.
+
+**No Windows HTML component is used anywhere in this path.** This is a safety
+decision backed by measurement: Windows' HTML parser executes scripts found in
+the content it is given, and a script calling `alert()` froze the process in
+every configuration tried, including the editor mode documented as the defence.
+A clipboard manager that freezes on a hostile copy is worse than one that does
+not sanitise at all. The markup is therefore read as text by our own code.
+
+**Duplicates are compared on the converted form.** Because the conversion
+discards the browser's HTML envelope, the envelope variation that D28 was written
+to tolerate cannot occur in the stored form. One consequence is worth stating
+plainly: two copies with identical words and different styling become **one**
+item, which matches the owner's position that styling should not create
+duplicates. If their structure differs, they stay two items.
+
+**The original HTML is kept on disk for now.** The converter is new and has been
+used only on synthetic material. Keeping the source makes it possible to correct
+a conversion mistake without asking the user to copy anything again. Dropping it
+is a later decision, taken after the converter has run on real copies.
+
+**What is not proven.** The acceptance test ran in a Chromium browser, the only
+formatting-aware target installed here. No desktop word processor exists on this
+machine, so "a table arrives as a table in Word" remains an expectation, not a
+measurement. It is recorded as such rather than claimed.
