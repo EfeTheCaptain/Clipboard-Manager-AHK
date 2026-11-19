@@ -17,18 +17,26 @@
 
 # ignore everything
 *
-!/.gitignore
-!/.gitattributes
+!*/                # required so git descends into directories
 
 # except the documentation
 !/README.md
 !/docs/
 !/docs/**
 
-# and third party licence/provenance records, which must stay visible even
-# while the code itself is untracked.
-# The directory has to be re-included too: git will not look inside a
-# directory that is excluded, so a file rule alone cannot rescue this file.
+# and third party licence/provenance records
 !/stage0_lib/
 /stage0_lib/*
 !/stage0_lib/LICENSE-SQLite-wrapper.txt
+
+# modules/ — proven pieces with local version control
+!/modules/
+/modules/**
+
+# live clipboard history folders — never versioned
+*.db
+*.db-wal
+*.db-shm
+ClipboardImages/
+ClipboardText/
+Inbox/

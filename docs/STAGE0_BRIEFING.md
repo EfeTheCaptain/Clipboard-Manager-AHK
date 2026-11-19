@@ -1,12 +1,13 @@
 # Clipboard Manager — Stage 0 Briefing
 
 **Date:** 19 November 2026
+
 **Written for:** a reader who has not seen this project before, technical or not.
 **Length:** about four pages. Every technical term is explained the first time it
 appears.
 
-**What I want from you:** an opinion on the three open decisions in section 7,
-and a sanity check on whether anything in section 8 (what is not measured yet)
+**What I want from you:** an opinion on the three open decisions in section 9,
+and a sanity check on whether anything in section 10 (what is not measured yet)
 looks like an unacceptable risk from where you sit. I am not asking for approval
 to continue — I am asking whether the reasoning holds up.
 
@@ -22,6 +23,8 @@ still have transparency. It is stored on your own machine, searchable, with no
 account and no cloud. Two hard rules shape everything: the program must never
 noticeably slow down the act of copying, and copied content must never be left
 lying on disk after you delete it.
+
+---
 
 ## 2. What Stage 0 is — and is not
 
@@ -41,8 +44,9 @@ was assumed rather than measured, it says so.
 
 **Units used below.** 1 ms (millisecond) = one thousandth of a second. 1 µs
 (microsecond) = one thousandth of a millisecond. A human blink is about 100 ms.
-The budget for the whole capture step is 15 ms — chosen so that copying never
-feels different.
+The budget for the capture path (read + scan + hash) is 15 ms — chosen so that
+copying never feels different. The worker (including database commit) has a
+separate 50 ms budget.
 
 ---
 
@@ -57,7 +61,7 @@ measured, five are not started.
 | T2 | At what copy speed does it start missing things? | **Done** |
 | T3 | What does each kind of application actually put on the clipboard? | **Mostly done** |
 | T4 | Do transparent images survive the round trip? | **Not started** |
-| T5 | Can SQLite hold and search the history fast enough? | **Done** |
+| T5 | Can SQLite hold and search the history fast enough? | **Done** (rerun pending with 100 KB items) |
 | T6 | How fast can we fingerprint content? | **Done** |
 | T7 | Window, hotkey, and the cost of deleting an item | **Done** |
 | T8 | Does a paste actually arrive in the target application? | **Done** |
@@ -66,9 +70,10 @@ measured, five are not started.
 | T11 | Crash safety | **Not started** |
 | T12 | Only one copy of the program runs at a time | **Not started** |
 
-One item has been built and tested beyond the plan: the piece that converts
-copied web content into the form we store and paste back (section 4.7). It
-turned out to be the source of the most interesting finding in this pass.
+**Out of scope for Stage 0:** The HTML converter (formerly section 4.7). It was
+measured at 249 ms for 100 KB and did not finish a 1.2 MB page in 4 minutes.
+Those numbers are the reason the spec does not parse HTML in Stage 0. The
+converter is archived in `parked/`.
 
 ---
 
@@ -83,9 +88,9 @@ identified which application did the copying every time except once, where Windo
 reported no owner at all.
 
 The change reaches the program in 36–59 µs. Reading the content takes 214 µs to
-6.6 ms depending on the application, well inside the 15 ms budget. One reading
-took 31.6 ms, once, in File Explorer; a repeat of 27 identical copies did not
-reproduce it. It is recorded as unexplained, not explained away.
+6.6 ms depending on the application, well inside the 15 ms capture budget. One
+reading took 31.6 ms, once, in File Explorer; a repeat of 27 identical copies
+did not reproduce it. It is recorded as unexplained, not explained away.
 
 **So what:** the capture path is fast enough and reliable at human speed. This
 was the biggest risk and it is now a settled fact.
@@ -160,7 +165,7 @@ The cost of doing all three on every delete:
 
 **So what:** "delete means gone from disk" is achievable immediately, without
 batching, and costs about 7 ms of a user's time. But the worst case exceeds the
-15 ms budget, so this must not be assumed to always fit inside a single
+15 ms capture budget, so this must not be assumed to always fit inside a single
 instantaneous action.
 
 ### 4.5 Fingerprinting content is essentially free
@@ -192,44 +197,10 @@ worst, against a target of 200 ms.
 **So what:** the "this actually arrives" claim is measured, and the way of
 measuring it does not depend on trusting the sending function.
 
-### 4.7 Rich content converts correctly — and is slow on big pages
-
-The converter takes what a browser puts on the clipboard and produces the stored
-form: words, line breaks, tables, lists, and link addresses written out in
-brackets. Styling — bold, colour, fonts — is deliberately discarded, because the
-requirement is that pasted text should not carry the source page's look.
-
-Verified so far:
-
-- 12 of 12 synthetic cases pass.
-- A real paste into a browser arrives with 1 table, 3 rows, 8 cells, both list
-  kinds, and no styling or clickable links.
-- Copy → store → paste → copy again returns byte-identical content, so repeated
-  use does not degrade the stored form.
-
-Speed, however, is a problem, and it is the main open decision:
-
-| Input size | Time to convert |
-|---|---|
-| 6 KB | 7 ms |
-| 25 KB | 32 ms |
-| 100 KB | 249 ms |
-| 400 KB | 3.0 s |
-| 1.2 MB (a real Wikipedia article) | did not finish in 4 minutes before two fixes; still seconds after them |
-
-Two genuine defects were found and fixed to get there — the converter was
-rebuilding its entire output on every write, and was examining each character of
-markup individually. What is left is the cost of processing thousands of markup
-tokens in an interpreted language.
-
 ---
 
 ## 5. Built but not yet proven
 
-- **Pasting into a word processor.** The claim "a table arrives as a table" has
-  been proven in a browser. There is no Word, Excel, LibreOffice or WordPad on
-  this machine, so the actual word-processor case is untested. It needs a person
-  to paste once into Google Docs or Sheets and report what appears.
 - **Images.** T4 has not started. The fixtures (nine transparent images supplied
   by the owner) are ready. The rule is decided — store the image exactly as
   copied, never re-encode, and let transparency survive — but survival itself is
@@ -237,6 +208,8 @@ tokens in an interpreted language.
 - **File copies from Explorer.** The formats are known (a file copy publishes the
   file path, and file bytes must be read through it), but the reading path is not
   built or tested.
+- **Pasting a stored tab-separated table into Google Sheets.** One check: confirm
+  the cells split correctly. (Replaces the dropped word-processor test.)
 
 ---
 
@@ -266,25 +239,71 @@ measurement errors, not as findings.
 
 ---
 
-## 7. Open decisions — where your opinion is wanted
+## 7. Part 2 Owner Decisions (recorded for the report)
 
-### Decision A: when does the conversion happen? (the important one)
+1. **Converter parked.** Do not extend or benchmark. Move to `parked/`. Keep
+   the 249 ms / 4-minute numbers as the reason the spec does not parse HTML.
+2. **Tables store verbatim CF_HTML blob (up to 2 MB).** Web copies are plain
+   text (CF_UNICODETEXT). Tables are detected by spreadsheet format presence
+   or `<table`/`<tr`/`<td` in the fragment. The whole CF_HTML blob is stored
+   verbatim for faithful paste. No HTML parsing in Stage 0.
+3. **Delete is permanent.** No Recycle Bin. Order: delete the file first with
+   `DeleteFile`, then erase the card with all three secure-delete steps. If the
+   file cannot be deleted, keep the card and report the error. If the file is
+   already gone, just erase the card. Wording: "removed, and not recoverable
+   by ordinary means."
+4. **This ran on the owner's PC. The numbers are his.**
+5. **Word-processor paste test dropped.** Replaced with one check: paste a
+   stored tab-separated table into Google Sheets and confirm cells split.
 
-Converting 100 KB of web content takes 249 ms. The capture budget is 15 ms.
-These cannot both be true, so conversion cannot happen while the user is copying.
-Three shapes are possible:
+**T3 rows:**
+- Photoshop: "Installed at F:\Adobe\Adobe Photoshop 2026. Not launched at the
+  owner's request because of network and Creative Cloud side effects. T3 not run
+  for Photoshop."
+- Premiere: run detection (`Get-ItemProperty` on Uninstall keys,
+  `Get-ChildItem` on `F:\Adobe`), print output. If installed, treat like
+  Photoshop; else "Not installed" with command and output.
+- Excel: "Not installed" with detection command output.
 
-| Option | What the user experiences | Cost |
-|---|---|---|
-| **A1. Convert on paste** | Copying stays instant. The item appears immediately in the history, but its rich form is produced the first time it is pasted | First paste of a big item is slower; the item must be stored raw until then |
-| **A2. Convert in the background** | Copying stays instant. Big items become fully usable a moment after copying | Needs a worker and a "still processing" state; small risk of pasting before it is ready |
-| **A3. Large items become plain text** | Everything is instant and simple | A big page loses its tables and lists — the feature the product is supposed to have |
+---
 
-My preference is **A1**: the cost lands only on the items a user actually uses,
-copying is never touched, and the stored form is produced from the same raw bytes
-that were captured rather than from something already converted once. I would
-like to know whether you think the first-paste delay is acceptable, or whether
-A2's "briefly not ready" state is the lesser evil.
+## 8. Remaining work (in this order)
+
+1. **T5 rerun** at 100 KB max item size, spec mix (60% 200 B, 25% 2–10 KB,
+   10% code 20–100 KB, 5% links), at 5k/20k/50k rows. Report disk size, index
+   size, insert time, search time. Search prefix stays 4 KB / 8 KB.
+2. **T4 images.** Nine fixtures. Registered PNG → CF_DIBV5 → CF_DIB with alpha
+   guard. Save PNG. Restore as PNG plus CF_DIBV5. Report PNG sizes vs raw
+   bitmap sizes and whether alpha survived.
+3. **T9 memory/freezes** and **T12 single instance** (named mutex).
+4. **T11 crash safety.** Kill at random points, 200 times per phase (400 total)
+   during capture-and-save AND during Delete. After each kill run
+   `integrity_check` and `reconcile()`. Report half cards, files with no card,
+   cards with no file, whether next start works.
+5. **T10 watchdog.** Simulate script exception (`throw Error("test")`), confirm
+   detection and restart.
+6. **Standalone clipboard logger.** Runnable while copying from any app. Logs
+   formats, sizes, owner process and window title. No content. Premiere only if
+   installed. Photoshop only when owner launches it.
+7. **modules/.** Proven pieces (hash helper with heap fix, SQLite settings
+   incl. secure-delete steps, clipboard reader, paste verification) with short
+   README and measured numbers. Local version control only, tracked in this
+   repo (whitelisted in `.gitignore`), no remote.
+8. **Delete** removes the card (three steps) and permanently deletes its files.
+
+---
+
+## 9. Open decisions — where your opinion is wanted
+
+### Decision A: Capture budget split
+
+The capture path (read + scan + hash) has a 15 ms budget. The worker (including
+database commit) has a 50 ms budget. This matches the T6 finding that a
+hand-written hash exceeds 15 ms at 4 KB, while BCrypt stays under 15 ms up to
+~30 MB. The design delta §5.3 asks to confirm this split.
+
+My preference: **15 ms for read+scan+hash, store+commit separate (report only).**
+This keeps the capture path fast and the user never feels it.
 
 ### Decision B: 4 KB or 8 KB of each item is searchable
 
@@ -294,16 +313,16 @@ distinctive phrase at character 6 144 was found **0 times out of 5 000**; with
 correctness limit — long items become partly unsearchable.
 
 8 KB costs +6.1% disk and +20.6% index-write time on dense long items. My
-preference is 8 KB, or no limit at all if the disk cost is acceptable to you.
-The question is really "how much disk is a fully searchable history worth".
+preference is 8 KB. The question is really "how much disk is a fully searchable
+history worth".
 
-### Decision C: the deletion tail
+### Decision C: The deletion tail
 
 Secure delete costs 7.13 ms median but 16.58 ms worst case, which exceeds the
-15 ms budget. The median is fine; the tail is not. Either the delete runs in the
-background (slightly more machinery, text stays on disk a moment longer), or it
-runs inline and occasionally costs a user 17 ms (imperceptible in practice, but
-it breaks the stated guarantee).
+15 ms capture budget. The median is fine; the tail is not. Either the delete
+runs in the background (slightly more machinery, text stays on disk a moment
+longer), or it runs inline and occasionally costs a user 17 ms (imperceptible
+in practice, but it breaks the stated guarantee).
 
 My preference is to run it inline and accept a rare 17 ms, because a background
 delete leaves a window where the text is still on disk after the user believes
@@ -311,7 +330,7 @@ it is gone — which contradicts a hard requirement.
 
 ---
 
-## 8. Not measured — honest list of remaining risk
+## 10. Not measured — honest list of remaining risk
 
 | Risk | Why it matters |
 |---|---|
@@ -320,17 +339,39 @@ it is gone — which contradicts a hard requirement.
 | Watchdog recovery (T10) | If the program gets stuck, does it recover? Unknown |
 | Crash safety (T11) | What happens if the machine loses power mid-write? Unknown |
 | Single instance (T12) | Two copies running at once could corrupt the history. Unknown |
-| Pasting into word processors | The main feature claim is unproven outside a browser |
+| Google Sheets table paste | The one remaining paste check is unproven |
 | Screen recorders, high-DPI monitors, elevated apps | Tested only partially; a 150% scaling monitor is not available here |
 | Turkish text search | Measured: folding two special characters on both the store and the query side reaches 18 of 18 cases. Decided, but unusual enough to be worth a second opinion |
 
-## 9. Limits of this evidence
+---
+
+## 11. Known limitations (L1–L5, added verbatim to the spec)
+
+- **L1.** "Tables with remote `` references may cause Word or Docs to fetch
+  those images over the network on paste. The call comes from the receiving
+  app, not from the clipboard manager."
+- **L2.** "Two copies of the same table from different sources (Excel vs. Chrome)
+  have different HTML and appear as two items with identical text. No UI
+  distinguishes them." — the row still shows the source app, which is the only
+  cue.
+- **L3.** "Tables copied as HTML from Word or Excel paste with partial fidelity
+  because RTF is not captured; number formats and some fonts may change."
+- **L4.** "A copy whose CF_HTML block exceeds 2 MB is stored as text only; its
+  table formatting is lost."
+- **L5.** "Deleting an item overwrites the row, but without FTS5 `secure-delete`
+  the text remains recoverable in the search index."
+- **L6.** "A copy that carries both text and a picture stores the text and drops
+  the picture."
+
+---
+
+## 12. Limits of this evidence
 
 - **One machine.** Windows 11 on one SSD, one CPU, 96 DPI, no other load. Numbers
   on slower hardware, an older Windows, or a mechanical disk will differ.
 - **One scripting runtime.** AutoHotkey 2.0.26. Some limits found here are its
   limits, not Windows'.
-- **Human-speed copies.** T1's 81 copies were made by hand; the machine-speed
+- **Human-speed copies.** T1's 127 copies were made by hand; the machine-speed
   boundary is T2's separate test.
 - **No screen capture was used to decide anything.** Every result comes from
   reading data — the clipboard, a window title, a file — never from looking at
@@ -341,15 +382,14 @@ it is gone — which contradicts a hard requirement.
 
 ---
 
-## 10. Questions for you
+## 13. Questions for you
 
-1. Decision A: is an occasional slower first paste (A1) better than an item that
-   is briefly not fully ready (A2), or should big items simply lose their tables
-   (A3)?
+1. Decision A: is the 15 ms / 50 ms split the right one, or should the capture
+   path budget be different?
 2. Decision B: is a fully searchable long item worth roughly 6% more disk?
 3. Decision C: is a rare 17 ms pause acceptable in exchange for text being
    provably gone from disk the moment the user deletes it?
-4. Does any item in section 8 look like something that should stop the project,
+4. Does any item in section 10 look like something that should stop the project,
    rather than just be measured next?
 5. Is there a measurement missing that you would want before trusting the rest —
    something whose absence would make you discount these numbers?
