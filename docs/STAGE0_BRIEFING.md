@@ -259,11 +259,18 @@ measurement errors, not as findings.
 **T3 rows:**
 - Photoshop: "Installed at F:\Adobe\Adobe Photoshop 2026. Not launched at the
   owner's request because of network and Creative Cloud side effects. T3 not run
-  for Photoshop."
-- Premiere: run detection (`Get-ItemProperty` on Uninstall keys,
-  `Get-ChildItem` on `F:\Adobe`), print output. If installed, treat like
-  Photoshop; else "Not installed" with command and output.
-- Excel: "Not installed" with detection command output.
+  for Photoshop." (Detection: Get-ItemProperty on Uninstall keys found
+  "Adobe Photoshop 2026 v27.8.0.13"; Get-ChildItem F:\Adobe found
+  "Adobe Photoshop 2026" folder.)
+- Premiere: "Installed at F:\Adobe\Adobe Premiere Pro 2026. Not launched at the
+  owner's request because of network and Creative Cloud side effects. T3 not run
+  for Premiere." (Detection: Get-ItemProperty on Uninstall keys found
+  "Adobe Premiere Pro 2026 v26.3"; Get-ChildItem F:\Adobe found
+  "Adobe Premiere Pro 2026" folder.)
+- Excel: "Not installed." (Detection: Get-ItemProperty on Uninstall keys -- no
+  Excel entry found. Get-ChildItem F:\Adobe -- no Excel folder found.)
+
+**Correction (search prefix):** An earlier version of this briefing cited "spec line 315" as saying "Index only first search_prefix_kb (4KB and 8KB, NOT 100KB)". The spec file (stage0_plan.md) has 219 lines and contains no such text. The claim was incorrect and has been removed. The 100 KB search prefix is a new decision, not a correction of an existing rule.
 
 **ImagePut (downloaded):** MIT license, github.com/iseahound/ImagePut.
 Commit: 3dbdab519fbefc29dec0d4a974e781223d8a10dd (2026-10-21).
