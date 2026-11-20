@@ -280,27 +280,12 @@ Downloaded: 2026-11-20. Saved as `stage0_lib/imageput.ahk` + `stage0_lib/LICENSE
 
 ## 8. Remaining work (in this order)
 
-1. **T5 rerun** at 100 KB max item size, spec mix (60% 200 B, 25% 2â€“10 KB,
-   10% code 20â€“100 KB, 5% links), at 5k/20k/50k rows. Report disk size, index
-   size, insert time, search time. Search prefix is 100 KB (4 KB and 8 KB kept only as comparison).
-2. **T4 images.** Nine fixtures. Registered PNG â†’ CF_DIBV5 â†’ CF_DIB with alpha
-   guard. Save PNG. Restore as PNG plus CF_DIBV5. Report PNG sizes vs raw
-   bitmap sizes and whether alpha survived.
-3. **T9 memory/freezes** and **T12 single instance** (named mutex).
-4. **T11 crash safety.** Kill at random points, 200 times per phase (400 total)
-   during capture-and-save AND during Delete. After each kill run
-   `integrity_check` and `reconcile()`. Report half cards, files with no card,
-   cards with no file, whether next start works.
-5. **T10 watchdog.** Simulate script exception (`throw Error("test")`), confirm
-   detection and restart.
-6. **Standalone clipboard logger.** Runnable while copying from any app. Logs
-   formats, sizes, owner process and window title. No content. Premiere only if
-   installed. Photoshop only when owner launches it.
-7. **modules/.** Proven pieces (hash helper with heap fix, SQLite settings
-   incl. secure-delete steps, clipboard reader, paste verification) with short
-   README and measured numbers. Local version control only, tracked in this
-   repo (whitelisted in `.gitignore`), no remote.
-8. **Delete** removes the card (three steps) and permanently deletes its files.
+a. **T5 rerun** at 5 000 rows first, then 20 000 and 50 000. 100 KB search prefix. Report disk size, index size, insert time, search time. Bulk load via SQLite recursive CTE + randomblob, not AHK. FTS5 rebuild after load. 100 additional 100-KB rows inserted one at a time with triggers active (per-row min/median/max).
+b. **T4b (HTML blob for tables)**. Scripted tests (1, 6, 7) first, then ask for manual pastes (4, 5). No library needed.
+c. **T4 images** with ImagePut. Nine fixtures. Registered PNG -> CF_DIBV5 -> CF_DIB with alpha guard. Save PNG. Restore as PNG plus CF_DIBV5.
+d. **Delete implementation** (card first with 3 secure-delete steps, then file via DeleteFile). Then T11 crash safety (200 kills per phase, including Delete and html_blob).
+e. **T12 single instance** (named mutex) and **T10 watchdog** (throw Error test).
+f. **T9 memory and freezes.**
 
 ---
 
@@ -324,15 +309,6 @@ wal_checkpoint(TRUNCATE)). Cost: 7.13 ms median, 16.58 ms worst. A rare 17 ms pa
 is accepted because a background delete leaves a window where text is still on disk
 after the user believes it is gone.
 
-Secure delete costs 7.13 ms median but 16.58 ms worst case, which exceeds the
-15 ms capture budget. The median is fine; the tail is not. Either the delete
-runs in the background (slightly more machinery, text stays on disk a moment
-longer), or it runs inline and occasionally costs a user 17 ms (imperceptible
-in practice, but it breaks the stated guarantee).
-
-My preference is to run it inline and accept a rare 17 ms, because a background
-delete leaves a window where the text is still on disk after the user believes
-it is gone â€” which contradicts a hard requirement.
 
 ---
 
