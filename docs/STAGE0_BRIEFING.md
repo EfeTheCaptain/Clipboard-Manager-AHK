@@ -247,11 +247,12 @@ measurement errors, not as findings.
    text (CF_UNICODETEXT). Tables are detected by spreadsheet format presence
    or `<table`/`<tr`/`<td` in the fragment. The whole CF_HTML blob is stored
    verbatim for faithful paste. No HTML parsing in Stage 0.
-3. **Delete is permanent.** No Recycle Bin. Order: delete the file first with
-   `DeleteFile`, then erase the card with all three secure-delete steps. If the
-   file cannot be deleted, keep the card and report the error. If the file is
-   already gone, just erase the card. Wording: "removed, and not recoverable
-   by ordinary means."
+3. **Delete is permanent.** No Recycle Bin. Order: erase the card first (with
+   all three secure-delete steps), then delete the file with DeleteFile. An orphan
+   file after a crash is harmless and sweepable. A card pointing at a missing file
+   is a broken card. If the file cannot be deleted, keep the card and report the
+   error. If the file is already gone, just erase the card. Wording: "removed, and
+   not recoverable by ordinary means."
 4. **This ran on the owner's PC. The numbers are his.**
 5. **Word-processor paste test dropped.** Replaced with one check: paste a
    stored tab-separated table into Google Sheets and confirm cells split.
