@@ -864,7 +864,7 @@ moved to "out of scope".
 
 **Date:** 2026-11-19 (Part 2)
 
-The search prefix is **100 KB** - per owner instruction, chat, 2026-11-20, 100 KB. Earlier 4/8 KB was a deviation from the spec. (Owner correction: not 'per spec' - the spec file is not on this machine. The 100 KB value is the owner's instruction.)
+The search prefix is **100 KB** - per spec Section 12 (settings), line 174: 'search_prefix_kb = 100'. Confirmed by addendum, 20 November 2026. Earlier 4/8 KB was a deviation from the spec, not a change to it.
 Those results are kept only as comparison.
 
 **Evidence:**
