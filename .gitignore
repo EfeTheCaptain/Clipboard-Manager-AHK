@@ -1,4 +1,4 @@
-﻿# ============================================================
+# ============================================================
 # What this repository tracks
 # ============================================================
 # For now: documentation only. The decision log, the testing
@@ -23,6 +23,9 @@
 !/README.md
 !/docs/
 !/docs/**
+
+# standalone clipboard logger (tracked)
+!/stage0_clipboard_logger.ahk
 
 # and third party licence/provenance records
 !/stage0_lib/

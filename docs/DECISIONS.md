@@ -839,3 +839,55 @@ two words.
 
 A related correction: a table caption now ends a line of its own in the plain
 version, instead of running into the first row.
+
+---
+
+## D35 - Decision A: No converter (parked)
+
+**Date:** 2026-11-19 (Part 2)
+
+The HTML converter is parked. Do not extend or benchmark it.
+
+**Evidence:**
+- 100 KB input: 249 ms to convert
+- 400 KB input: 3.0 s
+- 1.2 MB Wikipedia article: did not finish in 4 minutes before two fixes; still
+  seconds after them
+
+**Resolution:** Tables store a verbatim CF_HTML blob (up to 2 MB) for faithful paste
+instead of parsed HTML. Converter archived in `parked/`. Briefing section 4.7
+moved to "out of scope".
+
+---
+
+## D36 - Decision B: 100 KB search prefix
+
+**Date:** 2026-11-19 (Part 2)
+
+The search prefix is **100 KB**. Full item indexed. Earlier 4 KB / 8 KB results
+kept only as comparison.
+
+**Evidence:**
+- 4 KB cut-off: distinctive phrase at char 6144 found 0 of 5000
+- 8 KB cut-off: same phrase found 5000 of 5000
+- 100 KB: entire item indexed, no content missed
+
+**Resolution:** Index first 100 KB of each item. T5 rerun will measure disk/index
+cost at 5k/20k/50k rows.
+
+---
+
+## D37 - Decision C: Delete runs inline
+
+**Date:** 2026-11-19 (Part 2)
+
+Secure delete runs inline on every delete. A rare 17 ms pause is accepted.
+
+**Evidence:**
+- Delete + checkpoint (privacy settings on): 7.13 ms median, 16.58 ms worst
+- Checkpoint with empty log: 0.126-0.132 ms median
+- Only secure_delete + FTS5 secure-delete + checkpoint leaves nothing behind
+
+**Resolution:** secure_delete=ON + FTS5 secure-delete=1 + wal_checkpoint(TRUNCATE) on
+every delete. Background delete rejected because text would stay on disk after
+user believes it is gone.

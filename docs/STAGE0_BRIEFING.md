@@ -1,4 +1,4 @@
-# Clipboard Manager — Stage 0 Briefing
+﻿# Clipboard Manager â€” Stage 0 Briefing
 
 **Date:** 19 November 2026
 
@@ -9,7 +9,7 @@ appears.
 **What I want from you:** an opinion on the three open decisions in section 9,
 and a sanity check on whether anything in section 10 (what is not measured yet)
 looks like an unacceptable risk from where you sit. I am not asking for approval
-to continue — I am asking whether the reasoning holds up.
+to continue â€” I am asking whether the reasoning holds up.
 
 ---
 
@@ -17,7 +17,7 @@ to continue — I am asking whether the reasoning holds up.
 
 A clipboard manager for Windows: every time you copy something, the program
 keeps a copy so you can paste it again later. It is meant to keep rich content
-intact — a table copied from a web page should paste back as a real table, a
+intact â€” a table copied from a web page should paste back as a real table, a
 list should keep its bullets and numbering, an image with transparency should
 still have transparency. It is stored on your own machine, searchable, with no
 account and no cloud. Two hard rules shape everything: the program must never
@@ -26,7 +26,7 @@ lying on disk after you delete it.
 
 ---
 
-## 2. What Stage 0 is — and is not
+## 2. What Stage 0 is â€” and is not
 
 Stage 0 is a measurement pass. There is no product yet: no settings window, no
 tray icon, no history list. Instead there are individual test programs that
@@ -36,15 +36,15 @@ need, and if not, why not".
 The reason for doing this first: the whole design rests on a few numbers that
 are not guessable. How fast can Windows tell us the clipboard changed? How long
 does a database write take? Can a search answer in under a tenth of a second
-over 50 000 stored items? If a number turns out badly, the design changes — and
+over 50 000 stored items? If a number turns out badly, the design changes â€” and
 it is much cheaper to change it now than after building a user interface.
 
 Everything in this document is a measurement from this machine. Where something
 was assumed rather than measured, it says so.
 
-**Units used below.** 1 ms (millisecond) = one thousandth of a second. 1 µs
+**Units used below.** 1 ms (millisecond) = one thousandth of a second. 1 Âµs
 (microsecond) = one thousandth of a millisecond. A human blink is about 100 ms.
-The budget for the capture path (read + scan + hash) is 15 ms — chosen so that
+The budget for the capture path (read + scan + hash) is 15 ms â€” chosen so that
 copying never feels different. The worker (including database commit) has a
 separate 50 ms budget.
 
@@ -77,7 +77,7 @@ converter is archived in `parked/`.
 
 ---
 
-## 4. What has been proven — with the numbers
+## 4. What has been proven â€” with the numbers
 
 ### 4.1 Every copy is seen, at human speed
 
@@ -87,7 +87,7 @@ produced **exactly one** event. No copy was missed, and the program correctly
 identified which application did the copying every time except once, where Windows
 reported no owner at all.
 
-The change reaches the program in 36–59 µs. Reading the content takes 214 µs to
+The change reaches the program in 36â€“59 Âµs. Reading the content takes 214 Âµs to
 6.6 ms depending on the application, well inside the 15 ms capture budget. One
 reading took 31.6 ms, once, in File Explorer; a repeat of 27 identical copies
 did not reproduce it. It is recorded as unexplained, not explained away.
@@ -117,28 +117,28 @@ is doing something 10 ms apart without meaning to.
 
 A separate one-off burst of 100 back-to-back copies captured 89 of 100. Windows
 reduced 100 updates to 50 notifications under that load. This is the operating
-system coalescing, not a fault in the reader — and it is why the program re-reads
+system coalescing, not a fault in the reader â€” and it is why the program re-reads
 immediately on every notification instead of trusting one notification per copy.
 
 ### 4.3 The database is fast enough
 
-SQLite is a small, self-contained database that lives in one file — no server, no
+SQLite is a small, self-contained database that lives in one file â€” no server, no
 install, no account. The plan is to store every item there so it can be searched.
 
 | Question | Answer |
 |---|---|
-| One item saved and guaranteed on disk (survives power loss) | 0.95–1.04 ms median, 3.3 ms worst, and it does not get slower as the history grows from 5 000 to 50 000 items |
-| Finding a duplicate | 2.5–2.9 µs |
+| One item saved and guaranteed on disk (survives power loss) | 0.95â€“1.04 ms median, 3.3 ms worst, and it does not get slower as the history grows from 5 000 to 50 000 items |
+| Finding a duplicate | 2.5â€“2.9 Âµs |
 | Searching two words across 50 000 items | 1.46 ms |
-| Searching the first letter of a word | 55.6 µs with an index |
-| The same search done by brute force, for comparison | 287–474 ms — unusable |
+| Searching the first letter of a word | 55.6 Âµs with an index |
+| The same search done by brute force, for comparison | 287â€“474 ms â€” unusable |
 | Disk used by 50 000 items | 417 MB |
 
 **So what:** the storage design works. The 2 GB soft limit discussed for very
 large histories therefore holds roughly a quarter of a million items of average
 size.
 
-### 4.4 Deleting an item really deletes it — and what that costs
+### 4.4 Deleting an item really deletes it â€” and what that costs
 
 This is the most sensitive finding of the pass, because it contradicts the
 obvious assumption that "delete" means "gone".
@@ -148,7 +148,7 @@ that log into the main database file is called a **checkpoint**. Measured
 directly by searching the raw bytes of the database and its log for text that had
 just been deleted:
 
-- Before a checkpoint, the deleted text is **always** still in the log — in every
+- Before a checkpoint, the deleted text is **always** still in the log â€” in every
   configuration, including with SQLite's own secure-delete switched on.
 - SQLite's secure-delete alone is not enough: the search index keeps a copy of
   the word.
@@ -170,12 +170,12 @@ instantaneous action.
 
 ### 4.5 Fingerprinting content is essentially free
 
-To recognise a duplicate, the program needs a fingerprint of each item — a short
+To recognise a duplicate, the program needs a fingerprint of each item â€” a short
 code derived from the content, so that identical content gives an identical code.
 Windows provides a hardware-accelerated way to compute one.
 
-For 1 KB of text: **4.7 µs**. For 1 MB: 460 µs. I also wrote one by hand in the
-scripting language for comparison: at 1 KB it takes 3.95 ms — 841 times slower —
+For 1 KB of text: **4.7 Âµs**. For 1 MB: 460 Âµs. I also wrote one by hand in the
+scripting language for comparison: at 1 KB it takes 3.95 ms â€” 841 times slower â€”
 and at 4 KB it exceeds the entire 15 ms capture budget. That comparison is what
 settled the choice.
 
@@ -191,7 +191,7 @@ text that was sent, read back from that application.
 
 20 out of 20 pastes into a real text editor were verified that way. Median time
 from keypress to text present: 2.5 ms, worst 14.1 ms (the first paste in a run).
-The hotkey that opens the history window shows it in 18.2–18.9 ms median, 36 ms
+The hotkey that opens the history window shows it in 18.2â€“18.9 ms median, 36 ms
 worst, against a target of 200 ms.
 
 **So what:** the "this actually arrives" claim is measured, and the way of
@@ -202,8 +202,8 @@ measuring it does not depend on trusting the sending function.
 ## 5. Built but not yet proven
 
 - **Images.** T4 has not started. The fixtures (nine transparent images supplied
-  by the owner) are ready. The rule is decided — store the image exactly as
-  copied, never re-encode, and let transparency survive — but survival itself is
+  by the owner) are ready. The rule is decided â€” store the image exactly as
+  copied, never re-encode, and let transparency survive â€” but survival itself is
   unmeasured.
 - **File copies from Explorer.** The formats are known (a file copy publishes the
   file path, and file bytes must be read through it), but the reading path is not
@@ -228,7 +228,7 @@ defects rather than test defects.
    growing string re-copies everything written so far; the converter did that on
    every write. Fixed by collecting pieces and joining once.
 3. **A converter that examined markup one character at a time.** Each such call
-   costs about 6 µs, so a page full of short tags spent seconds before any real
+   costs about 6 Âµs, so a page full of short tags spent seconds before any real
    work. Fixed by matching a whole tag at once.
 
 Two mistakes were mine in the *measuring* rather than the code: one early size
@@ -265,14 +265,18 @@ measurement errors, not as findings.
   Photoshop; else "Not installed" with command and output.
 - Excel: "Not installed" with detection command output.
 
+**ImagePut (downloaded):** MIT license, github.com/iseahound/ImagePut.
+Commit: 3dbdab519fbefc29dec0d4a974e781223d8a10dd (2026-10-21).
+Downloaded: 2026-11-20. Saved as `stage0_lib/imageput.ahk` + `stage0_lib/LICENSE-ImagePut.txt`.
+
 ---
 
 ## 8. Remaining work (in this order)
 
-1. **T5 rerun** at 100 KB max item size, spec mix (60% 200 B, 25% 2–10 KB,
-   10% code 20–100 KB, 5% links), at 5k/20k/50k rows. Report disk size, index
-   size, insert time, search time. Search prefix stays 4 KB / 8 KB.
-2. **T4 images.** Nine fixtures. Registered PNG → CF_DIBV5 → CF_DIB with alpha
+1. **T5 rerun** at 100 KB max item size, spec mix (60% 200 B, 25% 2â€“10 KB,
+   10% code 20â€“100 KB, 5% links), at 5k/20k/50k rows. Report disk size, index
+   size, insert time, search time. Search prefix is 100 KB (4 KB and 8 KB kept only as comparison).
+2. **T4 images.** Nine fixtures. Registered PNG â†’ CF_DIBV5 â†’ CF_DIB with alpha
    guard. Save PNG. Restore as PNG plus CF_DIBV5. Report PNG sizes vs raw
    bitmap sizes and whether alpha survived.
 3. **T9 memory/freezes** and **T12 single instance** (named mutex).
@@ -293,30 +297,25 @@ measurement errors, not as findings.
 
 ---
 
-## 9. Open decisions — where your opinion is wanted
+## 9. Open decisions â€” where your opinion is wanted
 
-### Decision A: Capture budget split
+### Decision A: No converter (RESOLVED)
 
-The capture path (read + scan + hash) has a 15 ms budget. The worker (including
-database commit) has a 50 ms budget. This matches the T6 finding that a
-hand-written hash exceeds 15 ms at 4 KB, while BCrypt stays under 15 ms up to
-~30 MB. The design delta §5.3 asks to confirm this split.
+The HTML converter is parked. Do not extend or benchmark it. The 249 ms (100 KB) and
+4-minute (1.2 MB) numbers are the reason the spec does not parse HTML in Stage 0.
+Tables store a verbatim CF_HTML blob (up to 2 MB) for faithful paste instead.
+### Decision B: 100 KB search prefix (RESOLVED)
 
-My preference: **15 ms for read+scan+hash, store+commit separate (report only).**
-This keeps the capture path fast and the user never feels it.
+The search prefix is **100 KB**. The earlier 4 KB / 8 KB results are kept only as
+comparison. With a 4 KB cut-off, a distinctive phrase at character 6 144 was found
+0 times out of 5 000; with 8 KB it was found 5 000 of 5 000. At 100 KB the entire
+item is indexed, so no content is missed.
+### Decision C: Delete runs inline (RESOLVED)
 
-### Decision B: 4 KB or 8 KB of each item is searchable
-
-Search indexing stores the beginning of each item. With a 4 KB cut-off, a
-distinctive phrase at character 6 144 was found **0 times out of 5 000**; with
-8 KB it was found **5 000 of 5 000**. So 4 KB is not a tuning choice, it is a
-correctness limit — long items become partly unsearchable.
-
-8 KB costs +6.1% disk and +20.6% index-write time on dense long items. My
-preference is 8 KB. The question is really "how much disk is a fully searchable
-history worth".
-
-### Decision C: The deletion tail
+Secure delete runs inline on every delete (secure_delete=ON + FTS5 secure-delete=1 +
+wal_checkpoint(TRUNCATE)). Cost: 7.13 ms median, 16.58 ms worst. A rare 17 ms pause
+is accepted because a background delete leaves a window where text is still on disk
+after the user believes it is gone.
 
 Secure delete costs 7.13 ms median but 16.58 ms worst case, which exceeds the
 15 ms capture budget. The median is fine; the tail is not. Either the delete
@@ -326,11 +325,11 @@ in practice, but it breaks the stated guarantee).
 
 My preference is to run it inline and accept a rare 17 ms, because a background
 delete leaves a window where the text is still on disk after the user believes
-it is gone — which contradicts a hard requirement.
+it is gone â€” which contradicts a hard requirement.
 
 ---
 
-## 10. Not measured — honest list of remaining risk
+## 10. Not measured â€” honest list of remaining risk
 
 | Risk | Why it matters |
 |---|---|
@@ -345,14 +344,14 @@ it is gone — which contradicts a hard requirement.
 
 ---
 
-## 11. Known limitations (L1–L5, added verbatim to the spec)
+## 11. Known limitations (L1â€“L5, added verbatim to the spec)
 
 - **L1.** "Tables with remote `` references may cause Word or Docs to fetch
   those images over the network on paste. The call comes from the receiving
   app, not from the clipboard manager."
 - **L2.** "Two copies of the same table from different sources (Excel vs. Chrome)
   have different HTML and appear as two items with identical text. No UI
-  distinguishes them." — the row still shows the source app, which is the only
+  distinguishes them." â€” the row still shows the source app, which is the only
   cue.
 - **L3.** "Tables copied as HTML from Word or Excel paste with partial fidelity
   because RTF is not captured; number formats and some fonts may change."
@@ -374,7 +373,7 @@ it is gone — which contradicts a hard requirement.
 - **Human-speed copies.** T1's 127 copies were made by hand; the machine-speed
   boundary is T2's separate test.
 - **No screen capture was used to decide anything.** Every result comes from
-  reading data — the clipboard, a window title, a file — never from looking at
+  reading data â€” the clipboard, a window title, a file â€” never from looking at
   pixels, so a result cannot be a misread screenshot.
 - **The test programs are throwaway.** They are not versioned, and no number here
   should be treated as reproducible without the machine state recorded alongside
@@ -391,5 +390,5 @@ it is gone — which contradicts a hard requirement.
    provably gone from disk the moment the user deletes it?
 4. Does any item in section 10 look like something that should stop the project,
    rather than just be measured next?
-5. Is there a measurement missing that you would want before trusting the rest —
+5. Is there a measurement missing that you would want before trusting the rest â€”
    something whose absence would make you discount these numbers?
