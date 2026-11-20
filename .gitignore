@@ -31,12 +31,13 @@
 !/stage0_lib/
 /stage0_lib/*
 !/stage0_lib/LICENSE-SQLite-wrapper.txt
+!/stage0_lib/LICENSE-ImagePut.txt
 
-# modules/ â€” proven pieces with local version control
+# modules/ Ã¢â‚¬â€ proven pieces with local version control
 !/modules/
 !/modules/**
 
-# live clipboard history folders â€” never versioned
+# live clipboard history folders Ã¢â‚¬â€ never versioned
 *.db
 *.db-wal
 *.db-shm
