@@ -92,3 +92,11 @@ a paste "verified" by that return value is not verified at all. This module
 verifies by reading the target back (`ReadEditorText` / `VerifyPaste`) and by
 requiring focus to be restored (`RestoreFocus`) and integrity to allow input
 (`DecideSend` UIPI check) before anything is sent.
+
+## imageput.ahk
+
+ImagePut by iseahound (MIT). Clipboard image capture, PNG save/restore,
+CF_DIBV5/CF_DIB/PNG format handling.
+- Commit: 3dbdab519fbefc29dec0d4a974e781223d8a10dd (2026-10-21)
+- Downloaded: 2026-11-20
+- License: stage0_lib/LICENSE-ImagePut.txt
