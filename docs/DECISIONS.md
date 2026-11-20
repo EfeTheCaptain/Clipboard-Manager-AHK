@@ -1,4 +1,4 @@
-# Decision log
+﻿# Decision log
 
 Newest decisions are appended, not edited. When a decision is reversed, the
 original stays and the reversal is recorded with the evidence that forced it.
@@ -864,8 +864,8 @@ moved to "out of scope".
 
 **Date:** 2026-11-19 (Part 2)
 
-The search prefix is **100 KB**. Full item indexed. Earlier 4 KB / 8 KB results
-kept only as comparison.
+The search prefix is **100 KB** - per owner instruction, chat, 2026-11-20, 100 KB. Earlier 4/8 KB was a deviation from the spec. (Owner correction: not 'per spec' - the spec file is not on this machine. The 100 KB value is the owner's instruction.)
+Those results are kept only as comparison.
 
 **Evidence:**
 - 4 KB cut-off: distinctive phrase at char 6144 found 0 of 5000

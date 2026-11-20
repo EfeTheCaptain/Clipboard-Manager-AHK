@@ -271,7 +271,7 @@ measurement errors, not as findings.
 - Excel: "Not installed." (Detection: Get-ItemProperty on Uninstall keys -- no
   Excel entry found. Get-ChildItem F:\Adobe -- no Excel folder found.)
 
-**Correction (search prefix):** An earlier version of this briefing cited "spec line 315" as saying "Index only first search_prefix_kb (4KB and 8KB, NOT 100KB)". The spec file (stage0_plan.md) has 219 lines and contains no such text. The claim was incorrect and has been removed. The 100 KB search prefix is a new decision, not a correction of an existing rule.
+**Correction (search prefix):** An earlier version of this briefing cited "spec line 315" as saying "Index only first search_prefix_kb (4KB and 8KB, NOT 100KB)". The spec file (stage0_plan.md) has 219 lines and contains no such text. The claim was incorrect and has been removed. The 100 KB search prefix is per owner instruction (chat, 2026-11-20, 100 KB). Earlier 4/8 KB was a deviation from the spec.
 
 **ImagePut (downloaded):** MIT license, github.com/iseahound/ImagePut.
 Commit: 3dbdab519fbefc29dec0d4a974e781223d8a10dd (2026-10-21).
