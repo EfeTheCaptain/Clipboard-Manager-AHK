@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # What this repository tracks
 # ============================================================
 # For now: documentation only. The decision log, the testing
@@ -29,11 +29,11 @@
 /stage0_lib/*
 !/stage0_lib/LICENSE-SQLite-wrapper.txt
 
-# modules/ — proven pieces with local version control
+# modules/ â€” proven pieces with local version control
 !/modules/
-/modules/**
+!/modules/**
 
-# live clipboard history folders — never versioned
+# live clipboard history folders â€” never versioned
 *.db
 *.db-wal
 *.db-shm

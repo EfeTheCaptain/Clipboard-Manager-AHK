@@ -1,0 +1,267 @@
+; stage0_lib/capture.ahk
+; Clipboard capture logic: handler (Critical) + worker
+; Dependencies: utils.ahk (QPC, Log, RingBuffer, ClipFmt, ProcInfo)
+
+class Capture {
+    static handlerActive := false
+    static workerTimer := 0
+    static lastSeq := 0
+    static handlerInvocations := 0
+    static sequenceBumps := 0
+    static onChangeCount := 0
+    static currentCopy := Map()  ; tracks current copy being processed
+    static copyCount := 0
+
+    ; Initialize: register clipboard listener, start worker timer
+    static Init(runId) {
+        Log.Open(runId)
+        OnClipboardChange(Capture._OnChange)
+        Capture.workerTimer := SetTimer(Capture._Worker, 0)  ; run once, re-arm from worker
+        Capture._Worker()  ; prime it
+    }
+
+    ; Clipboard change handler - MUST be tiny (< 2 ms)
+    static _OnChange() {
+        Critical
+        Capture.handlerInvocations++
+        qpc := QPC.Now()
+        seq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
+        
+        ; Count sequence bumps per copy (for T1 reporting)
+        if seq != Capture.lastSeq && Capture.lastSeq != 0
+            Capture.sequenceBumps++
+        Capture.lastSeq := seq
+        
+        ; Enqueue job
+        RingBuffer.Push({qpc: qpc, seq: seq})
+        
+        ; Re-arm worker if not running
+        if !Capture.workerTimer
+            Capture.workerTimer := SetTimer(Capture._Worker, 0)
+    }
+
+    ; Worker: does the real capture work
+    static _Worker() {
+        Critical Off
+        job := RingBuffer.Pop()
+        if !job {
+            Capture.workerTimer := 0
+            return
+        }
+        
+        ; Re-arm for next item
+        if RingBuffer.Count() > 0
+            Capture.workerTimer := SetTimer(Capture._Worker, 0)
+        else
+            Capture.workerTimer := 0
+
+        startQpc := QPC.Now()
+        seq := job.seq
+        retries := 0
+        flags := []
+
+        ; Open clipboard with bounded retries (Branch A / Branch B)
+        opened := false
+        maxRetries := 300  ; ~3 seconds at 10ms intervals
+        Loop maxRetries {
+            if DllCall("user32.dll\OpenClipboard", "Ptr", 0) {
+                opened := true
+                break
+            }
+            ; Check sequence number
+            newSeq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
+            if newSeq = seq {
+                ; Branch A: sequence unchanged - keep retrying
+                retries++
+                Sleep(10)
+            } else {
+                ; Branch B: sequence changed - abandon this read
+                flags.Push("seq_changed_during_retry")
+                Capture.lastSeq := newSeq
+                ; Re-enqueue with new sequence number
+                RingBuffer.Push({qpc: job.qpc, seq: newSeq})
+                return
+            }
+        }
+
+        if !opened {
+            flags.Push("open_failed_after_3s")
+            Log.Write(job.qpc "," seq ",,,,open_failed,," retries "," flags.Join("|"), true)
+            return
+        }
+
+        ; Enumerate formats
+        formats := ClipFmt.Enum()
+        formatStrs := []
+        hasText := false
+        hasImage := false
+        hasHDROP := false
+        textContent := ""
+        imageData := ""
+        imageFmt := 0
+        readStart := QPC.Now()
+
+        for fmt in formats {
+            formatStrs.Push(fmt.id ":" fmt.name)
+            if fmt.id = 13 || fmt.id = 1 {  ; CF_UNICODETEXT, CF_TEXT
+                hasText := true
+            } else if fmt.id = 15 {  ; CF_HDROP
+                hasHDROP := true
+            } else if fmt.name ~= "i)PNG" || fmt.id = 17 || fmt.id = 8 {  ; PNG, CF_DIBV5, CF_DIB
+                hasImage := true
+            }
+        }
+
+        ; Read text first (cheap, always rendered)
+        if hasText {
+            hData := DllCall("user32.dll\GetClipboardData", "UInt", 13, "Ptr")  ; CF_UNICODETEXT
+            if !hData
+                hData := DllCall("user32.dll\GetClipboardData", "UInt", 1, "Ptr")  ; CF_TEXT
+            if hData {
+                size := DllCall("kernel32.dll\GlobalSize", "Ptr", hData, "UPtr")
+                ptr := DllCall("kernel32.dll\GlobalLock", "Ptr", hData, "Ptr")
+                if ptr {
+                    textContent := StrGet(ptr, size // 2, "UTF-16")
+                    DllCall("kernel32.dll\GlobalUnlock", "Ptr", hData)
+                }
+            }
+        }
+
+        ; Read image (prefer PNG -> CF_DIBV5 -> CF_DIB)
+        if hasImage {
+            pngFmt := DllCall("user32.dll\RegisterClipboardFormatW", "Str", "PNG", "UInt")
+            imgFmts := [pngFmt, 17, 8]  ; PNG, CF_DIBV5, CF_DIB
+            for fmt in imgFmts {
+                if fmt = 0
+                    continue
+                hData := DllCall("user32.dll\GetClipboardData", "UInt", fmt, "Ptr")
+                if hData {
+                    imageFmt := fmt
+                    size := DllCall("kernel32.dll\GlobalSize", "Ptr", hData, "UPtr")
+                    ptr := DllCall("kernel32.dll\GlobalLock", "Ptr", hData, "Ptr")
+                    if ptr {
+                        ; Store raw bytes for fingerprinting
+                        buf := Buffer(size)
+                        DllCall("kernel32.dll\RtlMoveMemory", "Ptr", buf.Ptr, "Ptr", ptr, "UPtr", size)
+                        imageData := buf
+                        DllCall("kernel32.dll\GlobalUnlock", "Ptr", hData)
+                    }
+                    break
+                }
+            }
+        }
+
+        ; Close clipboard
+        DllCall("user32.dll\CloseClipboard")
+
+        ; Re-check sequence number (catch-up)
+        newSeq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
+        if newSeq != seq {
+            flags.Push("changed_during_read")
+            ; Re-read with new sequence number
+            seq := newSeq
+            Capture.lastSeq := seq
+            ; Note: catch-up recovers ONLY the last copy, not intermediate ones
+            ; This is logged as a flag for analysis
+        }
+
+        readTimeUs := QPC.Now() - readStart
+
+        ; Source app identification (3 candidates)
+        ownerHwnd := DllCall("user32.dll\GetClipboardOwner", "Ptr")
+        ownerProc := "", ownerClass := ""
+        if ownerHwnd {
+            ownerPid := ProcInfo.GetPID(ownerHwnd)
+            ownerProc := ProcInfo.GetName(ownerPid)
+            ownerClass := ProcInfo.GetClass(ownerHwnd)
+        } else {
+            flags.Push("owner_missing")
+        }
+
+        fgHwnd := DllCall("user32.dll\GetForegroundWindow", "Ptr")
+        fgProc := "", fgTitle := ""
+        if fgHwnd {
+            fgPid := ProcInfo.GetPID(fgHwnd)
+            fgProc := ProcInfo.GetName(fgPid)
+            fgTitle := ProcInfo.GetTitle(fgHwnd)
+        }
+
+        focusHwnd := 0, focusProc := ""
+        guiInfo := Buffer(48)
+        NumPut(48, guiInfo, 0, "UInt")  ; cbSize
+        if DllCall("user32.dll\GetGUIThreadInfo", "UInt", 0, "Ptr", guiInfo.Ptr) {
+            focusHwnd := NumGet(guiInfo, 40, "Ptr")  ; hwndFocus
+            if focusHwnd {
+                focusPid := ProcInfo.GetPID(focusHwnd)
+                focusProc := ProcInfo.GetName(focusPid)
+            }
+        }
+
+        ; Build format string with sizes (byte count, not GlobalSize)
+        formatDetails := []
+        for fmt in formats {
+            hData := DllCall("user32.dll\GetClipboardData", "UInt", fmt.id, "Ptr")
+            bytes := 0
+            if hData {
+                ptr := DllCall("kernel32.dll\GlobalLock", "Ptr", hData, "Ptr")
+                if ptr {
+                    gsize := DllCall("kernel32.dll\GlobalSize", "Ptr", hData, "UPtr")
+                    bytes := gsize  ; Upper bound only
+                    DllCall("kernel32.dll\GlobalUnlock", "Ptr", hData)
+                }
+            }
+            formatDetails.Push(fmt.id ":" fmt.name ":" bytes)
+        }
+
+        ; Flags
+        if hasHDROP
+            flags.Push("cf_hdrop")
+        if readTimeUs > 200000
+            flags.Push("slow_format")
+        if Capture.handlerInvocations > 1
+            flags.Push("handler_inv:" Capture.handlerInvocations)
+        if Capture.sequenceBumps > 0
+            flags.Push("seq_bumps:" Capture.sequenceBumps)
+
+        ; Log row
+        row := job.qpc ","
+            seq ","
+            ownerProc "|" ownerClass ","
+            fgProc "|" fgTitle ","
+            focusProc ","
+            formatDetails.Join(";") ","
+            readTimeUs ","
+            retries ","
+            flags.Join("|")
+        
+        Log.Write(row, true)
+
+        ; Reset per-copy counters
+        Capture.handlerInvocations := 0
+        Capture.sequenceBumps := 0
+        Capture.onChangeCount := 0
+        Capture.copyCount++
+
+        ; If more items in queue, worker will be re-armed
+    }
+
+    ; Get stats for T1 reporting
+    static GetStats() {
+        return {
+            copyCount: Capture.copyCount,
+            lastSeq: Capture.lastSeq
+        }
+    }
+
+    static Shutdown() {
+        if Capture.workerTimer
+            SetTimer(Capture.workerTimer, 0)
+        OnClipboardChange(Capture._OnChange, 0)  ; unregister
+        Log.Close()
+    }
+}
+
+; Helper: DllCall wrapper for GetClipboardSequenceNumber
+GetClipboardSequenceNumber() {
+    return DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
+}
