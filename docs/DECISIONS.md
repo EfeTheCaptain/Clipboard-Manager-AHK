@@ -1,4 +1,4 @@
-﻿# Decision log
+# Decision log
 
 Newest decisions are appended, not edited. When a decision is reversed, the
 original stays and the reversal is recorded with the evidence that forced it.
@@ -891,3 +891,418 @@ Secure delete runs inline on every delete. A rare 17 ms pause is accepted.
 **Resolution:** secure_delete=ON + FTS5 secure-delete=1 + wal_checkpoint(TRUNCATE) on
 every delete. Background delete rejected because text would stay on disk after
 user believes it is gone.
+
+## D38 - What the secure-delete self-test must check (20 November 2026)
+
+The self-test must prove that a deleted item cannot be recovered from the
+database file, not that `MATCH` hides it.
+
+- Positive control: insert a row containing one rare token with no spaces
+  (for example `zqxjvbnm12345`); `MATCH` finds it; the token is present in the
+  raw bytes of the file.
+- Negative control, FTS5 `secure-delete` left at 0: delete the row, checkpoint
+  the log, close the database, scan the bytes; the token is still there. This
+  is the failure the option exists to prevent.
+- Fixed case, `secure-delete=1` and `PRAGMA secure_delete=ON`: delete, checkpoint
+  with TRUNCATE, close, scan again; the token is gone.
+- `MATCH` must be checked separately after each delete and must return no rows in
+  all three cases; MATCH is not the control.
+
+Measured on SQLite 3.50.4: 2 occurrences without the option, 0 with it (F56).
+
+## D39 - Embeddings live in a versioned table, not a column (20 November 2026)
+
+Five independent reviews stated this, unanimously.
+
+A nullable vector column on the items table, or a model name and dimension stored
+per vector, is not enough. Dimensions do not identify an embedding space: two
+models can both emit 384 numbers, and comparing them produces noise that has the
+shape of a ranking.
+
+**Resolution:** a separate table keyed by item and model generation, for example
+`item_embeddings (item_id, model_id, input_version, dims, quant_format, vector,
+status, embedded_at)` with a unique constraint on `(item_id, model_id,
+input_version)`. Queries filter to exactly one active model. A re-embed writes a
+new generation beside the old one and flips the active pointer only when complete,
+so old and new vectors coexist during the background run and the old rows are
+dropped afterwards.
+
+Version the input too, not only the model: text normalisation, truncation and any
+context prefix change the vector exactly as a model swap does.
+
+## D40 - Gate B protocol, replaced (20 November 2026)
+
+The earlier protocol - twenty items, accept a hit in the first few hundred - was
+rigged in its own favour and is withdrawn.
+
+**Why it was wrong:** at 20 000 items, rank 250 is a 1.25 percent hit rate,
+barely above chance. Items the owner remembers are the easy ones. A query written
+while looking at the item leaks the item's own words and measures keyword overlap
+rather than description.
+
+**Resolution:**
+
+- Fifty items minimum, several per kind.
+- Queries written blind, before results are visible, and repeated a week later.
+- FTS5 / BM25 run on the same queries as a baseline. Semantic search must beat
+  keyword search, not merely return something.
+- Score recall at 10, 20 and 50. Rank 250 is a failure.
+- Include hard negatives, queries whose answer is not in the history.
+- Include code, bare URLs, long items, and any Turkish content.
+- Declare before the run whether images are in scope; a text model cannot retrieve
+  them from a description.
+
+Cloud embedding models may not be used as a stand-in for the local sidecar. That
+measures whether a frontier model works, which is not the open question.
+
+## D41 - drop sqlite-vec (20 November 2026)
+
+sqlite-vec is pre-v1 (v0.1.10-alpha) with breaking changes expected, requires
+`enable_load_extension` on the vendored sqlite3.dll through the AutoHotkey SQLite
+wrapper, and that has not been verified to work.
+
+**Resolution:** brute-force cosine over the narrowed candidate set inside the
+sidecar that is already needed for embedding. At 20-50k vectors of 384 dimensions
+this is a few milliseconds. No extension is loaded, and one unverified dependency
+is removed from the capture path.
+
+## D42 - capture source context at copy time (20 November 2026)
+
+Three reviews independently identified the same gap: the design indexes what was
+copied but not where, and a person looking for an old item usually remembers the
+place or the moment rather than the words.
+
+**Resolution:** at capture, record the source application, the window title, and
+the page domain where one can be derived. Index them, and embed them alongside the
+content rather than embedding content alone. Two model-free features follow: burst
+grouping by time proximity, and a "what did I copy around this item" view.
+
+This also softens R4: kind plus time plus source narrows far better than kind plus
+time alone when one week contains thousands of similar items.
+
+**Correction, 20 November 2026.** An earlier version of this decision claimed a
+conflict with spec line 26, "Everything is saved, including passwords", on the
+ground that a password manager's window title identifies a site. That claim is
+withdrawn. Spec line 93 already says search "looks at the source app and the window
+title", so window titles are captured by design and were accepted when that line was
+written. Line 26 is about clip content, not capture metadata. There is no conflict
+and no owner decision is needed. The review finding that prompted this paragraph
+therefore asks for nothing v1 did not already contain.
+
+## D43 - memory is measured as a process tree, not per component (20 November 2026)
+
+The plan budgeted the window and the model separately and never summed the
+process tree. The sum is 400-650 MB: AutoHotkey about 15 MB, SQLite cache tens of
+MB, a warm hidden WebView2 tree 270-500 MB in published measurements, and a
+resident ONNX Runtime session well above its 33 MB file.
+
+Against a 150-200 MB budget, a warm hidden web view and a resident model cannot
+both exist.
+
+**Resolution:** Gate C measures total working set across every process - idle,
+after scrolling to 20 000, and after one hour. It is a memory gate, not a
+rendering gate. Hiding a window is not assumed to release its memory; suspend and
+teardown are measured, not assumed.
+
+## D44 - describe-search never takes over silently (20 November 2026)
+
+Four of five reviews rejected a silent switch to semantic results. A user who
+receives fifty loosely related rows after an exact query concludes the search bar
+is broken, and a miss becomes undebuggable.
+
+**Resolution:** keyword results appear immediately. Semantic results appear in a
+separate labelled section, or behind an explicit state banner naming the layer that
+produced the list, with a one-click way back. An explicit semantic-only mode may
+exist. There is no unlabelled takeover.
+
+This also removes the keystroke latency worry: the query embedding runs after a
+typing pause, so a 50 ms model never sits inside the typing path.
+
+## D45 - long items are chunked, not truncated (20 November 2026)
+
+The candidate models accept 512 tokens. T5 measured realistic rows at roughly 959
+to 1 265 tokens, so the average long row would lose more than half of its text,
+and the remembered detail may lie past the cut. Silent truncation is therefore the
+default behaviour unless it is designed against.
+
+**Resolution:** short items get one embedding. Long items are split into chunks
+with results mapped back to their parent item, so a match on any chunk surfaces the
+item. This raises embedding cost per item above earlier estimates and must be
+counted, not assumed.
+
+## D46 - image rule: thumbnail in the row, full size outside the app (20 November 2026)
+
+Owner decision, 20 November 2026.
+
+An image row shows a tiny preview with an option to review at full size. Full size
+is never rendered inside the application window; it opens in the operating
+system's image viewer.
+
+**Why:** a decoded 1920x1080 screenshot is about 8 MB in memory, a 64-pixel
+thumbnail about 12 KB. Holding only thumbnails keeps the image case at a few
+hundred kilobytes at rest. Zoom and pan come free.
+
+**What it must not be read to mean:** the original bytes are still stored in the
+database, because Enter must paste the real image back, measured working at 20 of
+20 and 10 of 10. The rule is "never decoded in the window", not "never inside the
+app".
+
+**Accepted costs:**
+
+- Full-size review is a process launch, typically 200-800 ms, and takes focus. Not
+  a one-second action; to be timed.
+- Windows viewers commonly write a temporary copy outside the portable folder,
+  which breaks the single-folder policy for that image. Acknowledged.
+- Thumbnail generation costs roughly 10-50 ms per image and must run in the
+  background queue, never on the capture thread.
+
+**Open, and assigned to Gate C:** the thumbnail must be large enough that an image
+is recognised in about one second. At 32 pixels a chart is a smudged colour, and
+R7 fails. Images likely need rows of 96-128 pixels or a separate gallery layout,
+which contradicts a two-line row for every kind. Measure the size, then the cost
+of that size at 20 000 items.
+
+CORRECTION to D46, 20 November 2026: "the original bytes are still stored in the
+database" is wrong. Spec lines 74 to 80 already store each picture as a PNG file
+in a folder, and the card holds the path. The bytes must still exist, as a file,
+or paste-back is impossible. Nothing else in D46 changes.
+
+## D47 — image rule settled: pictures are copied separately
+
+Owner instruction, 20 November 2026: "I don't copy whole pages along with their
+images. I copy whole pages mostly for their text. If I need images I copy them
+separately. We should put this info near the top lines of the readme, so it
+shouldn't advertise itself wrong."
+
+This settles the addendum's unresolved Section 2, in favour of the rule the
+specification already contains at Section 2 and Section 3a rule 1: an image is
+stored only when a picture is on the clipboard and there is no text.
+
+**Resolution:**
+
+- A page copy that carries text and a picture stores the text. The picture is
+  discarded. This is intended behaviour, not a known limitation, and the
+  addendum's "decision due before Stage 1" item is closed.
+- The "capture both" option is rejected and must not be reconsidered: the owner
+  never wants a page's picture, and it would multiply the Images tab with browser
+  generated pictures.
+- The Images tab is a permanent tab, browsed by hand. A few hundred images is the
+  expected size, so scanning is the right interaction and searching is not.
+- Images are not embedded, not given to the AI layer, and never retrieved by
+  meaning. R5 now covers links, text, code, tables and web pages only.
+- Images stay findable by keyword through source application and window title,
+  which spec line 93 already provides.
+
+**Specification clauses changed, both owner clauses:** spec line 91, "Rows have no
+thumbnails", no longer holds, and spec line 125, which parks "image thumbnails" as
+out of scope, is un-parked. A thumbnail per image row is in v1.
+
+**Advertising rule:** the application's own description must state this near the
+top, so the tool never claims an image search it does not perform. Done in
+README.md under "Images are deliberately different, and this is not a bug".
+
+**Still open:** the thumbnail size that makes an image recognisable in about one
+second, which D46 assigns to Gate C. With images limited to deliberate copies,
+this is now a smaller question than it was: a few hundred thumbnails at 128 pixels
+is roughly 20 MB if every one is decoded at once, and far less when they load as
+they scroll.
+
+## D48 - the Images tab is a grid of previews, not rows (21 November 2026)
+
+Owner instruction, 21 November 2026: the Images tab is a grid of previews.
+
+The spec at line 91 describes every tab as rows of text, and at line 90 puts the
+selected item's picture in the right-hand preview pane. For images that is the wrong
+shape: making a picture recognisable in about one second (R7) needs the pictures
+themselves visible in the list, several at a time, not one row of metadata per
+picture.
+
+**Resolution:**
+
+- The Images tab lays its items out as a grid of thumbnails. It does not use the
+  text row shape the other tabs use.
+- The grid is still a list in the sense that keyboard navigation, selection, Enter
+  to paste and Del to delete behave the same as in every other tab. Only the
+  arrangement of the items changes.
+- The right-hand preview pane keeps showing the selected picture, as spec line 90
+  already says. It shows a fitted preview, never the original at full resolution, so
+  D46 ("full size is never drawn inside the window") still holds. Opening the system
+  viewer remains the way to see an image at full size.
+- Because the tab is expected to hold a few hundred deliberate copies (D47), the
+  grid can load its thumbnails as it scrolls without a virtualisation design.
+
+**Open, and recorded rather than guessed:** whether images also appear in the All
+tab, and on what rule. Three readings of the owner's instruction were possible:
+
+1. Only the single most recent image appears in All, as a marker that a picture was
+   copied. Every other image lives only in the Images tab.
+2. Each distinct image appears in All at the position of its most recent copy. Since
+   duplicates collapse to one item, this means every image appears in All.
+3. Images never appear in All at all.
+
+Reading 2 contradicts "the rest should live in their own tab". Reading 1 is the
+likely intent and is waiting on confirmation; reading 3 is the fallback if All is
+meant to stay purely text-like. This is a one-line filter, so it costs nothing to
+decide late, but it must not be decided by assumption.
+
+**Effect on the spec:** line 91, "Rows have no thumbnails", is already overridden by
+D47. This decision goes further for the Images tab: that tab has no text rows at
+all.
+
+## D49 - R8, a hidden window must not cost CPU (21 November 2026)
+
+New requirement, produced by measurement of a real WebView2 clipboard manager on this
+machine. Nothing in the specification or in R1-R7 constrains idle CPU.
+
+**R8.** With every application window hidden or minimised, the process tree must use
+effectively no CPU. Measured, not asserted, with the windows confirmed invisible by
+enumerating the process's real top-level windows.
+
+**Evidence.** Ortu 2.1.0, window owner working in another application, every Ortu UI
+window confirmed hidden on every sample of every run:
+
+| Run | Duration | CPU used | Percent of one core |
+|---|---|---|---|
+| Coarse sampler | 5 min | 11.9 s | 6.61 |
+| Hidden-state test | 2 min | 8.52 s | 7.10 |
+| Per-process attribution | 1 min | 3.56 s | 5.94 |
+
+Min 5.94, median 6.61, max 7.10 percent of one core. The cumulative counter agrees:
+2 238 CPU seconds over 8.8 hours is 7.06 percent. Cost sits in the GPU process at 3.85
+to 4.69 percent continuously, and in the renderer intermittently between 0 and 3.44.
+
+**Reported in two units, because the first unit was unverifiable.** All figures above
+are percent of one core. Task Manager reports percent of the whole machine, and this
+machine has 12 logical processors, so the same cost reads as 0.50 to 0.59 percent of
+total CPU and Task Manager shows "0%" or "1%". The owner checked Task Manager, saw 0 to
+1 percent, and was right to ask whether the larger figure was invented. Both are the
+same measurement. Machine-wide percentages must be quoted alongside core percentages
+from now on, or the numbers cannot be checked by the person paying for them.
+
+**The GPU process is not using the GPU.** Ortu starts its WebView2 GPU process with
+`--use-angle=d3d11-warp-webgl`, its browser with `--disable-gpu`, and its renderers with
+`--disable-gpu-compositing`. WARP rasterises Direct3D on the CPU. Measured against
+`\GPU Engine(*)\Utilization Percentage`, the process consumes 4.10 percent of one core
+while real GPU engine utilisation is 0.43 percent, and it sits on a different adapter
+LUID from every other WebView2 application on the machine, all of which use
+`--use-angle=default` on the hardware adapter. So the idle cost is a software compositor
+painting an off-screen surface, not a graphics card working.
+
+This makes 6.6 percent a worst case rather than a typical one. A web view on the
+hardware adapter would be expected to idle cheaper; that is an expectation, not a
+measurement. It is now Gate C's fourth question.
+
+**Ortu fails R8 as written.**
+
+**What this does not prove.** It does not prove a web view is unusable. WebView2 offers
+explicit suspension and a memory/resource target level, and a window that is destroyed
+rather than hidden keeps no renderer at all. What it proves is that the default
+behaviour fails, and that the default is what a fork or a naive build would inherit.
+
+**What it does prove.** "We will hide the window" is not a design. Spec line 88, "It
+stays loaded and hidden between uses", was written as a speed promise and silently
+carries a CPU cost. It must be paired with a measured idle requirement, tested with the
+same window enumeration that exposed this failure.
+
+**Effect on Gate C.** Four questions of equal weight, not one:
+
+1. Memory for the whole process tree, hidden and visible, in private working set.
+2. Idle CPU for the whole process tree, hidden and visible, in percent of total CPU.
+3. Open-to-visible time, still never measured because all three attempts failed on the
+   window probe rather than on the timing (F57).
+4. Idle CPU with hardware acceleration on and off (19.2a), so the software fallback's
+   cost is a number rather than an inherited default.
+
+**The scale, stated without inflation.** 6.6 percent of one core sustained is about 95
+minutes of one core per day. On this 64 GB desktop it is invisible. On a laptop it is
+heat, fan noise and battery. The alarming part is not the size; it is that the user
+cannot turn it off and the application never feels slow enough to prompt anyone to look.
+
+**Correction trail.** An earlier version of this decision asserted that frames were
+being produced continuously, then withdrew that when a coarse sampler showed near zero,
+then restored it when a fine sampler showed 6.61 percent. The final position rests on
+three hidden-state runs and a cumulative counter that agree. The whole sequence is in
+ROADMAP 19.2 and F57, because a record that deletes its wrong turns cannot be trusted
+about its right ones.
+
+## D50 - Win+V is ours to register, and a 56-byte shim currently owns it (21 November 2026)
+
+Found while trying to measure Ortu's open-to-visible time. It changes a shipping task
+and a testing condition, so it is recorded as a decision rather than a curiosity.
+
+**What is running on this machine.**
+
+| Process | Script | Role |
+|---|---|---|
+| AutoHotkey64 2180 | `C:\Users\W11 Custom\Documents\AutoHotkey\Ditto_clipboard.ahk` | Intercepts Win+V |
+| AutoHotkey64 14100 | `keyboard_remap.ahk` | Unrelated remaps (PgUp, CapsLock, Insert) |
+| AutoHotkey64 12096 | `G:\PortableAI\Apps\ClipboardTTS\clipboard_tts.ahk` | Unrelated |
+| AutoHotkey64 16208 | `volume-control.ahk` | Unrelated |
+
+`Ditto_clipboard.ahk` is four lines:
+
+```
+   $#v::
+   {
+       Send "{LWin up}{RWin up}!v"
+   }
+```
+
+It captures Win+V, releases the Windows key, and sends Alt+V.
+
+**Where Alt+V goes.** Alt+V is one of Ortu's own registered global hotkeys. Three were
+registered by Ortu and all three are confirmed taken when probed with RegisterHotKey:
+Alt+Shift+V, Ctrl+Shift+C, and Alt+V. Win+V is confirmed free. So the real chain is:
+
+Win+V -> the shim -> Alt+V -> Ortu's Quick Access popup.
+
+The user's complaint that "Ortu gives me 100 items on Win+V call" is therefore accurate
+about Ortu, and the Win+V part is his own script, not a Windows feature and not an Ortu
+feature. Neither Ortu nor Windows' own panel is reached by Win+V on this machine.
+
+**Decisions.**
+
+1. Our application registers Win+V itself. Spec line 95 already says "Win+V: open or
+   close". The probe shows nothing else registers it, so it is available.
+2. The shim must be retired when this application ships, or the two will fight: an
+   AutoHotkey `$#v::` hook swallows the key before any RegisterHotKey handler sees it.
+3. During development and any hotkey testing, the shim must be paused first, or every
+   measurement of our own Win+V will silently open Ortu instead.
+4. Windows' own clipboard history also responds to Win+V at system level without
+   registering the hotkey. Whether our registration wins, loses, or both fire must be
+   tested rather than assumed. The mitigation is documented user guidance to switch the
+   Windows clipboard history off, which is standard for any third-party clipboard
+   manager.
+
+**Why this mattered.** Three measurement runs were spent waiting for an open-to-visible
+transition that the user had no reason to trigger, because the key he thinks of as
+"Win+V" is not the key Ortu listens to. Recording the chain prevents the same waste
+when our own hotkey is tested.
+
+## D51 - R1 must name its measure: private working set of the whole tree (21 November 2026)
+
+R1 says "memory 150-200 MB". It does not say which measure, and the three available
+measures for the same running application spread by 335 MB:
+
+| Measure | Ortu whole tree | What it counts |
+|---|---|---|
+| Private working set | 207.7 MB | resident and exclusively owned; what Task Manager shows |
+| Private commit | 310.3 MB | owned including paged-out pages |
+| Working set | 543.2 MB | includes engine code shared with other applications |
+
+The ambiguity is not academic. It changed a recorded conclusion: an earlier note said
+Ortu exceeded the budget "by more than half again" because it used private commit. On
+private working set it is 4 percent over the top of the range.
+
+**R1 as resolved.** The budget is 150 to 200 MB of private working set for the whole
+process tree, window hidden. Private working set is chosen because it is the figure the
+owner can check in Task Manager without special tools, and a budget that cannot be
+checked by the person paying for it is not a budget.
+
+**Why not the others.** Private commit counts pages that are paged out and may never be
+resident, so it understates what the machine is actually holding in RAM. Working set
+double-counts pages shared between processes, so a tree total is inflated by engine code
+that would be resident anyway for other applications.
+
+**Consequence.** Any memory figure in this project must state its measure. A number
+without a measure is not comparable to R1.

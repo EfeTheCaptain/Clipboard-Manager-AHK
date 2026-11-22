@@ -2,7 +2,7 @@
 
 Where Stage 0 stands. Measured numbers only; nothing here is estimated.
 
-Last updated: after T1, T2, T5, T7 and T8 completed; T6 partial.
+Last updated: 22 November 2026 - T5 final numbers are now the English word corpus (earlier hex and one-token runs superseded); T9 and T11 in progress; T4, T10, T12 and Delete complete; FTS5 secure-delete verified.
 
 ---
 
@@ -116,39 +116,79 @@ summary). All figures above were recomputed from raw logs by
 
 ---
 
-## T5 — SQLite: COMPLETE
+## T5 - SQLite: COMPLETE (final: English word corpus)
 
 Library and patched wrapper verified by a full round trip. SQLite 3.50.4, FTS5
-enabled, 64-bit. All numbers below are in `stage0_t5_findings.txt`; the raw
-logs are `stage0_t5_perf_report_*`, `stage0_t5_sd_scan*`,
-`stage0_t5_vacuum_report`, `stage0_t5_token_report`, `stage0_t5_limit_report`,
-`stage0_t5_prefix_report`.
+enabled, 64-bit. The numbers below come from `stage0_t5_words.ahk` and
+`stage0_t5_words_report.txt`; the same aggregates are in `docs/ROADMAP.md` 5.2.
 
-| Measurement | Result |
-|---|---|
-| Durable single insert (fsync included) | 0.95–1.04 ms median, 3.3 ms worst, flat from 5k to 50k rows |
-| Insert inside a transaction | 45–54 µs per row, slight rise from 5k to 50k |
-| Duplicate lookup on a hash index | 2.5–2.9 µs median |
-| FTS5 two words, 50k rows | 1.46 ms; zero-hit queries 29 µs |
-| LIKE scan, 50k rows | 287–474 ms for every shape tested |
-| FTS5 one-char prefix, 50k, LIMIT 50 | 13.1 ms without a prefix index, **55.6 µs with `prefix='1'`** |
-| Disk, 50k rows | 416.9 MB settled (842 bytes/row) |
+Correction record: this section has now held three different datasets, so the
+chain is recorded rather than deleted.
 
-**Variant comparison is a null result, and that is reported as one.**
-`auto_vacuum` and `secure_delete` produced differences no larger than the
-run-to-run spread on byte-identical data, so neither changes bulk insert cost
-measurably. `auto_vacuum=INCREMENTAL` costs about 4% disk per row.
+- First version: text the tokenizer read as one token per row, so index cost was
+  invented (F55).
+- Second version: random hex fragments, 362 tokens per row at 50k. That was an
+  upper bound on index size with a vocabulary no real history has. Superseded;
+  kept only as comparison in `stage0_t5_rerun_report.txt`.
+- This version: an English word corpus, 191 distinct words, 959 tokens per row at
+  50k (47.9 M token instances). The vocabulary is far smaller than real prose, so
+  this corpus is optimistic about index size while carrying many more token
+  instances per row than hex text. The truth for a real history lies between this
+  dataset and the hex one.
 
-**Privacy finding, and it changes the specification.** Deleted text was
-searched for in the raw bytes of the database and its log:
+Data: 60% about 200 B, 25% 2-10 KB, 10% 20-100 KB, 5% link-shaped. Mean row
+4 649 bytes; 221.7 MB of text in 50 000 rows.
+
+| Measurement | 5 000 rows | 20 000 rows | 50 000 rows |
+|---|---|---|---|
+| Text stored | 24.4 MB | 91.6 MB | 221.7 MB |
+| Database file (main + WAL) | 70.2 MB | 242.9 MB | 563.1 MB |
+| Bulk load, one transaction | 751 ms | 2 984 ms | 7 441 ms |
+| FTS5 rebuild | 234 ms | 1 127 ms | 2 978 ms |
+| 84 KB insert, index trigger on: median | 2 155 us | 1 984 us | 2 022 us |
+| same: min / max | not recorded / 31.1 ms | not recorded / 34.9 ms | 1 840.2 us / 23.1 ms |
+| same: inserts over the 15 ms budget | 1 of 100 | 4 of 100 | 5 of 100 |
+| Two-word AND: median (rows matched) | 545 us (2 338) | 587 us (9 058) | 579 us (22 902) |
+| One-char prefix: median (rows matched) | 12.4 ms (4 970) | 43.1 ms (19 498) | 67.5 ms (46 816) |
+| same: samples over the 15 ms capture budget | 0 of 20 | 20 of 20 | 20 of 20 |
+
+**The 84 KB insert is stable on this corpus.** The benchmark's largest item is
+84 018 bytes; its own log labels the step "100 KB insert". Medians of 2.0 ms with
+a tail to 31-35 ms reproduce the real shape: 1 to 5 inserts in 100 exceed the
+15 ms capture budget, so FTS indexing of a large item cannot be assumed to fit on
+the capture thread. The 4.3-13.8 ms swing measured on the hex corpus did not
+reproduce. Ordinary small items were not re-measured on this corpus; the hex
+figure for a roughly 200 B item was 0.95-1.04 ms.
+
+**Search: two words fit, one character does not fit the capture budget but does
+fit the spec.** Two most-frequent terms ANDed answer in 0.55-0.59 ms at every
+size, with a 50k maximum of 0.98 ms.
+A one-character prefix costs 12.4 / 43.1 / 67.5 ms median and exceeded 15 ms in
+20 of 20 samples at every size, with a 50k maximum of 68.9 ms. Correction of a
+framing error in the earlier version of this table: the 15 ms figure is the
+capture budget, not a search budget. Spec section 6 line 107 asks for "Search
+result after you stop typing: under 100 ms", and 67.5 ms median with a 68.9 ms
+maximum meets that line at 50 000 rows. The open question is headroom at larger
+histories, not the pass line. A `prefix='1'` index would cut this to
+microseconds at roughly +4% disk and +7% insert cost (measured on the hex corpus,
+not decided). The earlier "0.71 ms to 2.55 ms" figure came from the hex corpus
+and is superseded.
+
+**Privacy finding.** Deleted text was searched for in the raw bytes of the
+database and its log:
 
 - Before a checkpoint the text is **always** in `<db>-wal`, in every
   configuration, including `secure_delete=ON`.
-- `secure_delete=ON` alone is not enough: the FTS5 index keeps the token.
-- FTS5's `secure-delete` default on this build does **not** clean up; it must
-  be set explicitly to 1, and it is a runtime command, not a table option.
-  Only `secure_delete=ON` **plus** explicit FTS5 `secure-delete=1` left
-  nothing behind, and only when followed by a checkpoint.
+- `secure_delete=ON` alone is not enough for the FTS5 index: the token stays in
+  the index pages. Measured on a 24 KB probe database, the deleted token was
+  found twice in the file with FTS5 `secure-delete` left at its default.
+- With FTS5 `secure-delete=1` set, the same probe found the token zero times.
+  MATCH correctness is unaffected: deleted tokens return no rows either way,
+  live rows still match. The earlier "secure-delete breaks MATCH" claim is
+  false on 3.50.4 (see F56).
+- The option is accepted both as a CREATE option and as the runtime command
+  `INSERT INTO t(t, rank) VALUES('secure-delete',1)`; the documentation
+  describes only the second form.
 
 **Space.** `auto_vacuum=NONE` never shrinks (18.5 MB stayed 18.5 MB after
 deleting 1000 of 4000 rows). `auto_vacuum=INCREMENTAL` shrank at the delete
@@ -157,15 +197,37 @@ works. The plan's "nearly one-way" note is wrong here: the mode is reversible,
 at the cost of a full VACUUM each way.
 
 **Turkish search.** `unicode61 remove_diacritics 2` matched 16 of 18 query
-cells; the two failures are both the dotless `ı`, which no diacritic rule can
-fold to `i`. Trigram matched 8 of 18, costs 2.3× the disk, and silently
+cells; the two failures are both the dotless i, which no diacritic rule can
+fold to a dotted i. Trigram matched 8 of 18, costs 2.3x the disk, and silently
 returns **zero rows** for a one-character prefix query instead of failing.
 
-**Tooling cost.** The wrapper's `Exec` is unusable for inserts (10 KB did not
-return in 170 s — see F28); `stage0_lib/prepared.ahk` provides prepared
-statements against the same DLL.
+**Tooling cost.** The wrapper's `Exec` is unusable for large inserts (10 KB did
+not return in 170 s - see F28); `stage0_lib/prepared.ahk` provides prepared
+statements against the same DLL. The rerun above uses `Exec` only for generated
+bulk inserts, which it handles.
 
 ---
+
+## T4, T4b, Delete, T12, T10 - COMPLETE, in short
+
+These were finished after this file was first written; each line names the
+artifact that holds the evidence.
+
+| Task | File | Result |
+|---|---|---|
+| T4 images | `stage0_t4.ahk` | 9 of 9 fixtures round-tripped with alpha intact (source alpha equals saved alpha); 512x512 saved at 15 973-48 432 bytes, 64x64 and 70x70 at 1 427-2 360 bytes |
+| T4b scripted | `stage0_t4b.ahk` | 3 of 3: byte-exact HTML round trip; a 1.2 MB page read and scanned in 1 853 us; a fragment with only `<tr>`/`<td>` rows is still classified as a table |
+| T4b manual | owner, 20 November 2026 | A Wikipedia table pasted from Chrome into Google Sheets arrived almost instantly; the same table into Google Docs (75 pages) took about a second and stayed a table; 3x8 and 5x209 tab-separated blocks split into cells correctly; merged cells not confirmed on the large table |
+| Delete | `stage0_delete.ahk` | 3 of 3: normal delete clears the card then removes the file; a file with no card is swept; a missing file does not break the card delete |
+| T12 single instance | `stage0_t12.ahk` | 4 of 4: mutex created, second instance gets ERROR_ALREADY_EXISTS (183), mutex released, recreated |
+| T10 watchdog | `stage0_t10.ahk` | 2 of 2 in-process plus a control: `throw Error("test")` from a timer is caught by `OnError` with message `test`, and the script keeps running (the checker timer fires 350 ms later and the process exits 0). Control with no handler: the script stops at the throw, writes nothing further and never reaches its summary |
+
+Two things about T10 worth keeping. The throw is deferred to a timer because a
+top-level unprotected throw ends the auto-execute thread before any assertion
+can run; the expression under test is still `throw Error("test")`. And a
+warning dialog blocks a script before its first line while `/ErrorStdOut` only
+redirects syntax errors, so the test file carries `#Warn All, Off` with a
+comment - see F53.
 
 ## T6 — hashing: COMPLETE
 
@@ -291,7 +353,7 @@ it, not after. This is now the standing rule, not a one-off.
 
 The owner's requirement is that a pasted item carries no bold, no colour and no
 clickable links, but keeps tables as tables and keeps bullets and numbering.
-D31 records the decision. `stage0_lib/tidy.ahk` implements it.
+D31 records the decision. `parked/tidy.ahk` implements it (archived, not in v1).
 
 | What | Result |
 |---|---|
@@ -305,8 +367,10 @@ D31 records the decision. `stage0_lib/tidy.ahk` implements it.
 | Desktop word processor paste | **not tested - none installed on this machine** |
 | Round trip back into an editor | not tested |
 
-Evidence: `stage0_tidy_findings.txt`, `stage0_tidy_test.txt`,
-`stage0_tidy_paste.txt`.
+Evidence: `parked/stage0_tidy_findings.txt`, `parked/stage0_tidy_test.txt`,
+`parked/stage0_tidy_paste.txt`.
+
+All of these now live in `parked/`; their `#Include` lines still point at `%A_ScriptDir%\stage0_lib\`, so they do not run from `parked/` without that path being fixed. They are archived, not runnable, and that is intentional.
 
 ---
 
@@ -389,13 +453,10 @@ different numbering for T7 and T8; it was wrong and is corrected here.
 
 | Task | What it covers |
 |---|---|
-| T3 | Format survey - **Chromium and Firefox-lineage measured**; remaining sources: Explorer, Notepad3, MS Paint, an image copy, and a source application that exits immediately. Also a real web page in Waterfox rather than a local file |
-| T4 | Image alpha round-trip and stored-bytes fidelity; fixtures are the owner's nine transparent PNGs in `stage0_fixtures/` (five 512×512 with a full alpha gradient, four 64–70 px icons), a Photopea export copied from a browser, a synthetic 32-bit DIB, and a handle-only push. Paint.NET and GIMP are not installed; Photoshop was excluded by the owner |
-| T9 | Memory and freezes: working set, heartbeat gaps, 4K screenshot + 50 MB text; also confirms that images on disk are not loaded into memory, and measures the 2 GB cleanup path |
-| T10 | Watchdog recovery using a thrown script error |
-| T11 | Crash safety and WER interaction (check `LocalDumps` policy first) |
-| T12 | Single-instance via named mutex |
-| Report | `stage0_report.txt` must be rewritten with C1/C2/C3 sections, Q1–Q4, the unchanged PASS/FAIL table, and the capability notes |
+| T3 | Format survey - **Chromium and Firefox-lineage measured**; remaining sources: Explorer, Notepad3, MS Paint, an image copy, and a source application that exits immediately; a real web page in Waterfox rather than a local file |
+| T9 | Memory and freezes: in progress, storage harness only. Window memory belongs to Gate C. The old `2 GB cleanup path` line is withdrawn: R6 is no cap and no cleanup, so there is no cleanup path to measure. |
+| T11 | Crash safety and WER interaction: in progress |
+| Report | `stage0_report.txt` is stale and is being rewritten in this pass; never send the 17 November version to anyone. |
 
 ---
 
@@ -422,8 +483,9 @@ These came out of measurement and are not decided yet:
    year and upstream commit are unrecorded. Both must be established from
    upstream before redistribution. ImagePut is not vendored at all yet.
 6. **Should the first keystroke use an FTS5 prefix index?** Without one, a
-   one-character search at 50k rows costs 13.1 ms with a result limit, close
-   to the 15 ms budget. With `prefix='1'` it costs 55.6 µs, for +4.2% disk and
+   one-character search at 50k rows costs 67.5 ms median with a 68.9 ms
+   maximum: over the 15 ms capture budget, but inside the 100 ms search line in
+   spec section 6. With `prefix='1'` it costs 55.6 µs, for +4.2% disk and
    +6.9% insert cost. Measured, not decided.
 7. **Is deletion allowed to cost a checkpoint? — ANSWERED by T7, yes.** A
    synchronous checkpoint after one delete costs 2.25 ms median (4.37 ms worst)
@@ -459,3 +521,233 @@ These came out of measurement and are not decided yet:
    The best guess is attribute values, which the stored form discards - but the
    survey records fingerprints only, so the claim "one entry, not two" is not
    yet measured on a page that large.
+
+---
+
+## Outside review round - 20 November 2026
+
+Five independent reviews of the plan packet were received and processed. The
+findings and every decision taken from them are recorded in `docs/ROADMAP.md`
+section 17 and `docs/DECISIONS.md` D39 to D46. Summary of what changed:
+
+| Item | Before | Now |
+|---|---|---|
+| Embedding storage | nullable vector column with model name and dimension | versioned embedding table, D39 |
+| Gate B | 20 items, hit in first few hundred | 50 items, blind queries, FTS baseline, recall at 10/20/50, D40 |
+| Vector search | sqlite-vec extension | brute-force cosine in the sidecar, D41 |
+| Capture metadata | content only | source app, window title, domain; burst grouping, D42 |
+| Memory gate | per component | total process tree, idle / after scroll / after an hour, D43 |
+| Describe-search UI | separate mode | keyword plus labelled semantic section, no silent takeover, D44 |
+| Long items | assumed to fit | chunked with parent mapping, D45 |
+| Images | unspecified | thumbnail in row, full size in OS viewer, D46 |
+
+Corrections to claims previously made in this project, recorded in ROADMAP 17.2:
+model name and dimension are not enough to identify an embedding space; a hit at
+rank 250 is not a pass; a native ListView can draw 32-pixel thumbnails; and this
+plan is not one language either.
+
+### New open decisions
+
+1. Images in describe-search. CLOSED 20 November 2026: declared text-only, see D47.
+   No OCR, no captioning, no second pipeline.
+2. Window title capture versus spec line 26. WITHDRAWN: this was my own error, not
+   an open decision. Spec line 93 already says search "looks at the source app and
+   the window title", so window titles are captured by design and were accepted when
+   that line was written. Line 26 is about clip content ("Everything is saved,
+   including passwords"), not about capture metadata. There is no conflict.
+3. **Thumbnail size.** Open, assigned to Gate C, with a measurement attached, see
+   D46.
+4. **The memory-versus-rows trade.** Which requirement is refused if a warm window
+   with per-kind rows costs 400 MB. This decides whether Gate C is pass-or-fail or
+   a search for the cheapest acceptable window.
+
+### Free measurement available now, before Gate C
+
+Ortu is installed and is Tauri, which on Windows means WebView2. Its total process
+tree working set, its idle-after-an-hour figure, and its window open-to-visible
+time are measurable on this machine today, at no cost. This is the cheapest
+evidence in the project, see ROADMAP 17.4.
+
+---
+
+## Images - decided 20 November 2026
+
+Rule: an image is stored only when the picture is the whole copy. A page copy that
+carries text and a picture stores the text, and the picture is discarded. Pictures
+are copied separately when a picture is wanted. Owner instruction; full text in
+`docs/SPEC_v1_addendum.txt` Section 2, reasoning in `docs/DECISIONS.md` D47,
+application wording in README.md.
+
+What this closes:
+
+- The addendum's "Section 2 image rule, unresolved", which was due before Stage 1.
+  The rule was decided in favour of the sentence the specification already had, so
+  Section 3a needs no change and the earlier note saying it would is withdrawn.
+- The "capture both" option. Rejected and recorded so it is not revisited.
+- Images as a Gate B case. No OCR, no captioning, no vectors, no second model
+  pipeline. R5 covers links, text, code, tables and web pages only.
+- The conditional wording in D46 that put image bytes in the database. They are
+  PNG files in a folder, per spec lines 74 to 80; the earlier sentence was wrong and
+  is corrected.
+
+What this opens or leaves open:
+
+1. Thumbnail size. Spec line 91 says "Rows have no thumbnails" and spec line 125
+   parks "image thumbnails". Both are now overridden: a thumbnail per image row is
+   in v1. The size that makes an image recognisable in about one second is still a
+   Gate C measurement, but it is a small question now that the tab is expected to
+   hold a few hundred deliberate copies rather than every picture on every page.
+2. The Images tab layout. DECIDED 21 November 2026: a grid of previews, see D48.
+   Still open only within that: whether images also appear in the All tab, and on
+   what rule. A one-line filter, decided late at no cost.
+3. Secrets and sensitive applications, raised by four reviews. Unresolved, and the
+   one review finding that conflicts with a deliberate owner policy, spec line 26.
+
+Document sync for this decision:
+
+| File | Change |
+|---|---|
+| README.md | New section near the top: what the tool is, and "Images are deliberately different, and this is not a bug" |
+| docs/SPEC_v1_addendum.txt | Section 2 decided; Section 3a confirmed unchanged |
+| docs/DECISIONS.md | D47 added; correction appended to D46 |
+| docs/ROADMAP.md | 18.2 corrected, 18.2a added, R5 scoped, 16.8 rewritten |
+
+---
+
+## Ortu measured on this machine - 21 November 2026
+
+Ortu 2.1.0, tray-resident, installed, in daily use. Measured because it is the closest
+existing implementation of the same idea, and because spec line 16 permits moving one
+part to Rust if a part fails.
+
+### Memory
+
+| Measure | Whole tree | Ortu.exe alone |
+|---|---|---|
+| Private working set (Task Manager "Memory" column) | 207.7 MB | 8.8 MB |
+| Private commit | 310.3 MB | 10.6 MB |
+| Working set | 543.2 MB | 41.5 MB |
+
+| Process | Role | Private WS |
+|---|---|---|
+| msedgewebview2 renderer | active | 70.4 MB |
+| msedgewebview2 renderer | idle | 52.4 MB |
+| msedgewebview2 browser | | 47.6 MB |
+| msedgewebview2 network utility | | 12.2 MB |
+| msedgewebview2 gpu process | software rasteriser | 11.4 MB |
+| Ortu.exe | native shell | 8.8 MB |
+| msedgewebview2 storage utility | | 3.2 MB |
+| msedgewebview2 crashpad handler | | 1.7 MB |
+
+Private working set is the measure now used for R1 (D51), because it is what Task
+Manager shows and therefore what the owner can check. Against a 150-200 MB budget,
+207.7 MB is 4 percent over the top of the range, not 50 percent over. An earlier note
+in this file said "exceeds by half again" using private commit; corrected.
+
+Method note: this machine had 20 msedgewebview2.exe processes, shared with Portmaster
+(6) and handy.exe (7). A naive total gave 1 088 MB, which was false. Attribution by
+parent process was necessary. Separately, the `\Process(*)\Working Set - Private`
+counter names all seven webview instances identically with no suffix, so a name-keyed
+lookup silently drops six of them and produced a false 121 MB total once (F58b).
+
+### Idle CPU while hidden
+
+| Run | Duration | Visible window during run | CPU | Percent of one core | Percent of total CPU |
+|---|---|---|---|---|---|
+| Coarse sampler | 5 min | never | 11.9 s | 6.61 | 0.55 |
+| Hidden-state test | 2 min | 0 of 231 samples | 8.52 s | 7.10 | 0.59 |
+| Per-process attribution | 1 min | never | 3.56 s | 5.94 | 0.50 |
+| 45 s attribution | 45 s | never | 2.88 s | 6.39 | 0.53 |
+
+Min 5.94, median 6.61, max 7.10 percent of one core, all with both Ortu windows
+confirmed hidden. The cumulative counter agrees: 2 238 CPU seconds over 8.8 hours is
+7.06 percent. Cost sits in the GPU process continuously at 3.85 to 4.69 percent, and in
+the renderer intermittently between 0 and 3.44.
+
+This machine has 12 logical processors, so 6.6 percent of one core is about 0.55 percent
+of total CPU and Task Manager shows "0%" or "1%". The owner checked Task Manager, saw
+0-1 percent, and asked whether the larger figure was invented. Both figures are the same
+measurement in different denominators (F58a). Percent of total CPU must be quoted
+alongside, always.
+
+**Ortu fails R8 as written.** Hiding the window does not make a WebView2 application
+quiet.
+
+### The GPU process is not using the GPU
+
+Ortu's WebView2 GPU process runs with `--use-angle=d3d11-warp-webgl`, its browser with
+`--disable-gpu`, and both renderers with `--disable-gpu-compositing`. WARP rasterises on
+the CPU. Measured against `\GPU Engine(*)\Utilization Percentage`, the process burns 4.10
+percent of one core while real GPU utilisation is 0.43 percent, and it sits on adapter
+LUID `0x0000e485` while every other WebView2 application on this machine uses the
+hardware adapter `0x0000bce3` with `--use-angle=default`.
+
+So the largest part of the idle cost is a software compositor painting an off-screen
+surface. This makes 6.6 percent a worst case rather than a typical one, and adds a fourth
+Gate C question: idle CPU with hardware acceleration on and off (ROADMAP 19.2a).
+
+### Faults found while measuring: F57, F58
+
+F57: three runs watched `Process.MainWindowHandle`, which for a Tauri application returns
+a 16x16 message window that always reports visible. F58: percent-of-one-core reported
+without the machine-wide equivalent, and a name-keyed counter lookup that silently
+dropped six processes. Both are in `docs/FIXES.md`.
+
+### What this changes
+
+- R8 added: with every window hidden, the process tree must use effectively no CPU.
+- D51: R1's measure is now fixed as private working set of the whole tree, hidden.
+- Gate C now has four equally weighted questions: memory, idle CPU, open-to-visible time,
+  and hardware-versus-software acceleration cost.
+- Spec line 88, "It stays loaded and hidden between uses", is a promise about speed that
+  silently carries a CPU cost, and must be paired with a measured idle requirement.
+- The 30 MB memory target is definitively unreachable. 150-200 MB remains reachable only
+  if the model and window are budgeted against 207.7 MB of existing web-view cost, which
+  they do not fit alongside.
+
+### Still not measured
+
+Open-to-visible time. Three attempts failed on the window probe, not on the timing, so
+no number exists. This is the last cheap unknown before Gate C.
+
+---
+
+## Win+V is a local shim, not Ortu and not Windows - 21 November 2026
+
+Found while investigating why four attempts to time Ortu's window failed.
+
+**The chain on this machine:**
+
+Win+V -> `C:\Users\W11 Custom\Documents\AutoHotkey\Ditto_clipboard.ahk` -> Alt+V ->
+Ortu's Quick Access popup.
+
+The script is four lines, 56 bytes, and named after Ditto but now points at Ortu. It
+captures `$#v`, releases the Windows key, and sends `!v`. Alt+V is one of Ortu's three
+registered global hotkeys.
+
+**Probed with RegisterHotKey:**
+
+| Combination | State |
+|---|---|
+| Win+V | free, nothing registers it |
+| Alt+Shift+V | taken (Ortu) |
+| Ctrl+Shift+C | taken (Ortu) |
+| Alt+V | taken (Ortu) |
+| Win+Shift+V | taken |
+| Alt+Shift+C | free |
+
+So the "Ortu gives me 100 items on Win+V" experience is Ortu's popup, reached through a
+personal AutoHotkey shim. Neither Ortu nor Windows' panel owns Win+V here.
+
+**Consequences, recorded as D50:**
+
+1. Our application registers Win+V directly; spec line 95 already requires it, and
+   nothing else claims it.
+2. The shim must be removed when this app ships, because an AutoHotkey `$#v::` hook
+   swallows the key before a RegisterHotKey handler sees it.
+3. Any future hotkey test must pause that shim first, or it will open Ortu instead.
+4. Whether our Win+V coexists with Windows' own clipboard history is untested.
+
+**Also recorded:** the open-to-visible number still does not exist. Three failures were
+caused by the wrong window handle (F57), and the fourth by this chain. It is now lower
+value, because Gate C measures our own window rather than Ortu's.

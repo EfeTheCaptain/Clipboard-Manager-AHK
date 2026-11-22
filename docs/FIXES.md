@@ -73,6 +73,42 @@ correct.
 
 ---
 
+### F53 - A warning stops the script before line 1, and looks exactly like a hang
+
+**Symptom.** `stage0_t10.ahk` produced no output file, no stdout, no stderr and
+no window, and the process stayed alive. Four rewrites of the same test failed
+the same way.
+
+**Cause.** The script had an assignment on the line after `throw` inside a
+function. That line can never run, so AutoHotkey v2 raises a warning. Warnings
+are shown as a modal dialog before the script starts executing. `/ErrorStdOut`
+redirects syntax errors only, not warnings, so nothing was written anywhere. The
+dialog was not enumerable as a window of the script's process either, which is
+why it looked like a silent hang rather than a prompt.
+
+Proved with two scripts differing only in that line: without `#Warn All, Off`
+the process never reached its first statement; with it, the script ran and
+exited 0.
+
+**Fix.** Remove the unreachable statement rather than hide the warning. The T10
+test now asserts that the script survived the throw by checking from a later
+timer, which needs no code after `throw`. `#Warn All, Off` is kept in that one
+automated test file, with a comment saying why a warning would be
+indistinguishable from a hang.
+
+### F54 - `SetTimer` naming a function that does not exist blocks startup, even in dead code
+
+**Symptom.** A six-line script that never executes its `SetTimer` line does not
+start: no output, no error, no window, process alive.
+
+**Cause.** `if false { SetTimer(UndefinedName, -50) }` - the target name must
+resolve, and it does not. With the function defined anywhere in the file the
+same script runs normally. AutoHotkey does not execute the dead branch, but the
+reference is enough to stop startup silently.
+
+**Fix.** Every function named by `SetTimer` must exist in the file on every code
+path. Verified with the two variants above.
+
 ## B. Time and sleeping
 
 ### F7 — `Sleep()` is quantised to ~15.6 ms, and `timeBeginPeriod(1)` does not fix it
@@ -867,8 +903,7 @@ mechanism the test is about.
 ### F50 - Hashing any string wrote one byte past the end of a heap block
 
 The T3 logger died on the first real web page with no output and no exception:
-Windows Error Reporting recorded  xc0000374 (heap corruption) in 
-tdll.dll
+Windows Error Reporting recorded 0xC0000374 (heap corruption) in ntdll.dll
 at 11:24:16, about 95 seconds into the run. AutoHotkey cannot catch that with
 try/catch, so the script simply vanished.
 
@@ -886,8 +921,8 @@ never noticed; a multi-megabyte page put the stray byte into the next block's
 header and the heap was corrupted outright.
 
 **Proof.** A scratch check wrote 61 62 63 00 into a 64-byte block for the
-three-character string bc - the null is real. It then hashed 4 KB strings
-through the helper and the process died with exactly  xC0000374, before
+three-character string "abc" - the null is real. It then hashed 4 KB strings
+through the helper and the process died with exactly 0xC0000374, before
 iteration 200.
 
 **Fix.** The string now goes into a block with room for the null, and an
@@ -941,3 +976,293 @@ single defect; removing it would mean converting differently, not fixing a bug.
 The consequence for the design is in the report and in the open questions: a
 conversion of this size cannot happen inside a 15 ms capture, so when it happens
 has to move.
+
+### F55 - T5 measured one token per row for four runs and the numbers never moved
+
+**Symptom.** Three "corrected" runs produced the same numbers as the rejected
+one: FTS5 rebuild 0.1-0.2 ms, one-char prefix query 161-470 us, 120 MB at 5 000
+rows, and a two-word query that was reported as a latency but matched zero rows.
+
+**Cause.** Two separate mistakes.
+
+1. `hex(randomblob(N))` is one unbroken hex string. The tokenizer sees a single
+   token of 2N characters, so the index for 5 000 rows held 5 000 tokens, not
+   hundreds of thousands. Every search figure was the cost of a lookup that
+   cannot match.
+2. The first repair used `replace(hex(randomblob(N)), 'a', 'a ')`. `hex()`
+   returns upper case, so the lower-case pattern matched nothing and the data
+   was unchanged. The run after it was identical because the SQL was
+   identical in effect.
+
+**Fix.** `replace(hex(randomblob(N)), 'A', 'A ')`. Verified by the four signals
+that must move together: rebuild 0.1 ms -> 1 304 ms at 5 000 rows and 16 932 ms
+at 50 000; one-char prefix query 161 us -> 663 us at 5 000 and 2 449 us at
+50 000; database 120.5 MB -> 93.4 MB at 5 000 rows; two-word query changed from
+a zero-row lookup to a genuine two-token AND over 1 700 rows (5 000) and 16 266
+rows (50 000). Row text now averages 5 715 bytes, so a short row is about 30
+tokens and a large one thousands.
+
+**Still imperfect, stated on purpose.** The tokens are random hex fragments, not
+English words. Token counts per row are realistic, the vocabulary is not: the
+term distribution is flat instead of following natural language. Search timings
+are therefore conservative for a common-word query and say nothing about rare
+words.
+
+---
+
+## L. Claims that were checked and turned out to be wrong
+
+### F56 - "FTS5 `secure-delete=1` breaks MATCH" is false on SQLite 3.50.4
+
+**The claim.** Recorded during the T5 work and repeated since: turning on FTS5's
+`secure-delete` option makes `MATCH` stop working, so privacy and search were
+assumed to be in conflict.
+
+**What was actually run.** Two databases, identical except for one line:
+
+```
+CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT NOT NULL)
+CREATE VIRTUAL TABLE items_fts USING fts5(body, content='items',
+    content_rowid='id', tokenize='unicode61 remove_diacritics 2')
+CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts(rowid, body) VALUES (new.id, new.body); END
+CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, body)
+    VALUES ('delete', old.id, old.body); END
+INSERT INTO items (id, body) VALUES
+    (1,'alpha secret one'), (2,'bravo public two'), (3,'charlie secret three')
+DELETE FROM items WHERE id = 1
+-- then, in the second database only:
+INSERT INTO items_fts(items_fts, rank) VALUES('secure-delete', 1)
+DELETE FROM items WHERE id = 3
+```
+
+**Result.**
+
+| Query | secure-delete off | secure-delete on |
+|---|---|---|
+| `MATCH 'alpha'` after deleting row 1 | 0 rows (correct) | - |
+| `MATCH 'secret'` | 1 row (row 3) | 0 rows (correct after row 3 deleted) |
+| `MATCH 'bravo'` (live row) | 1 row | 1 row |
+| `MATCH 'charlie'` | - | 0 rows (correct) |
+
+No error was raised and no query returned a wrong answer. `MATCH` is not
+affected. `CREATE VIRTUAL TABLE ... fts5(body, secure-delete=1)` is also
+accepted on this build, although the documentation only shows the runtime
+`INSERT INTO t(t, rank) VALUES('secure-delete',1)` form.
+
+**What is true.** On a separate 24 KB probe database holding
+`zqxjvbnm12345 keepthis` in a deleted row, the token was found **twice** in the
+raw file bytes with the option off, and **zero** times with it on. So the
+option is needed for the privacy goal, and it costs nothing in search
+correctness.
+
+**Consequence for the self-test.** A negative control that expects `MATCH` to
+find deleted text is wrong twice over: the tokenizer splits a phrase into
+separate terms, and FTS5 delete-keys already suppress deleted terms in `MATCH`
+whether or not the option is set. The control has to be a raw byte scan of the
+file for one single rare token.
+
+## F57 - measuring a hidden window: MainWindowHandle was not the window
+
+**Symptom.** Three watchers were meant to time Ortu's window opening and closing.
+All three reported `events=0` and `state=visible` for their whole run, including runs
+where the user was working in another application and Ortu's interface was not on
+screen. The CPU figures collected during those runs were then labelled "window
+visible", which was wrong.
+
+**Cause.** The scripts watched `Process.MainWindowHandle`. For Ortu that returns
+handle `0x104E6`, whose class is `Tao Thread Event Target` and whose rectangle is
+16 by 16 pixels at the origin. It is a message-only window used by the windowing
+library, it is present for the life of the process, and `IsWindowVisible` on it
+returns true forever. Ortu's actual interface is two separate `Tauri Window` class
+handles, `Ortu` and `Ortu Quick Access`, and both were hidden at the time.
+
+**Proof.**
+
+| Handle | Class | Title | IsWindowVisible | Rect |
+|---|---|---|---|---|
+| 0x104E6 | Tao Thread Event Target | (none) | True | 16x16 at 0,0 |
+| 0x104EC | Tauri Window | Ortu | False | - |
+| 0x2108F4 | Tauri Window | Ortu Quick Access | False | - |
+
+**Fix.** Enumerate the process's top-level windows with `EnumWindows`, filter by
+class name `Tauri Window`, and test visibility on those handles. Do not use
+`MainWindowHandle` to decide whether a Tauri application is on screen.
+
+**Consequence for the numbers already reported.** Every CPU measurement recorded
+before this fault was fixed was taken with Ortu's interface hidden, not visible. The
+label was wrong; the arithmetic was not. Whether hiding stops the work therefore
+cannot be answered by comparing those runs, and a dedicated hidden-state run is
+required.
+
+**General rule.** Before timing any window visibility, enumerate the target
+process's real top-level windows and record their class names. A structural window
+that always reports visible will silently defeat every visibility test.
+
+## F58 - two measurement faults that made correct data look wrong
+
+Both were found when the owner checked Task Manager, saw 8 MB of memory and 0-1 percent
+CPU for Ortu, and asked whether the measured figures were invented. They were not, but
+nothing in the reports let him confirm that.
+
+### F58a - percent of one core was reported as if it were percent of the machine
+
+**Symptom.** Reports said Ortu used 5.94 to 7.10 percent CPU while hidden. Task Manager
+showed 0 to 1 percent for the same process tree at the same time.
+
+**Cause.** `Get-Process` returns cumulative CPU seconds, which divides naturally into
+percent of one logical processor. Task Manager divides by all logical processors. This
+machine has 12, so 6.61 percent of one core is 0.55 percent of total CPU, which Task
+Manager rounds to "1%".
+
+**Both numbers were right.** The report was wrong for omitting the conversion, because
+the only figure the reader could verify was the one not given.
+
+**Fix.** State both. Percent of one core for engineering comparison; percent of total
+CPU for anything a user will check against Task Manager.
+
+### F58b - performance-counter instance names collide and silently drop processes
+
+**Symptom.** A tree total of 121 MB private working set for a tree that really held
+about 208 MB, produced in an intermediate run and nearly reported.
+
+**Cause.** `\Process(*)\Working Set - Private` returns seven instances all named
+`msedgewebview2`, with no `#N` disambiguation suffix, because the counter's instance
+naming does not de-duplicate. Building a hashtable keyed on instance name kept only one
+entry per name, so six processes vanished. The total was that of a single process plus
+the uniquely named `ortu` instance.
+
+**Detection.** The per-process rows summed to 8.8 MB while `Get-Process` reported a
+545 MB tree, an inconsistency large enough to be obvious only if the two are compared.
+They must be compared.
+
+**Fix.** Join counters to processes on ID, not name. `\Process(*)\ID Process` exists for
+exactly this purpose, and `Win32_PerfRawData_PerfProc_Process` exposes `IDProcess`
+directly alongside `WorkingSetPrivate`.
+
+**General rule.** Any per-process counter read must be keyed by process ID. A name-keyed
+lookup is silently wrong for any application with a multi-process architecture, which is
+every browser-based application and therefore the exact case being measured here.
+
+## F59 - four facts that cost two timeouts and one false pass
+
+All four were found while building the Stage 0 gate and the crash harness, and all four
+were measured on this machine rather than recalled from documentation.
+
+### F59a - a doubled quote is not an escape
+
+**Symptom.** `stage0_t11.ahk` would not load: `(195) : ==> Missing space or operator
+before this. Specifically: "A_ScriptDir\T11ChildName"" " PWerArgs`.
+
+**Cause.** Unlike SQL, AutoHotkey v2 has no doubled-quote escape. `v := "a""b"` is a parse
+error: the string ends at the second quote character.
+
+**Proof.** Two probes on 2.0.26. `v := "a""b"` failed with `Missing space or operator
+before this. Specifically: "b"`. `q := Chr(34)` followed by `v := "x" . q . "y"` exited 0
+and produced `x"y`, three characters.
+
+**Fix.** Build every quoted command line and CSV cell from `Chr(34)`, through one named
+helper, so each line that needs a quote character is visible in review.
+
+### F59b - a failed file read was reported as zero occurrences
+
+**Symptom.** The secure-delete case printed `wal=0` on three consecutive runs, and one run
+printed PASS on a scan that had thrown on every attempt, alongside `wal scan retried 5
+times before giving up`.
+
+**Cause.** `count := 0` was assigned before the `try`. When the read threw, the assignment
+inside the `try` never happened, the `catch` left the 0 in place, and the caller's
+`count >= 0` test read it as a completed scan that found nothing. For a privacy assertion
+that is the worst possible output: a broken read looked like a clean disk.
+
+**Fix.** Initialise to -1 and require a value to be returned. -1 means "attempted and
+failed", 0 means "scanned, found nothing", and an explicit absent marker means "not
+scanned because the file did not exist". A -1 in any leg fails the case and carries the
+error text.
+
+**General rule.** Never initialise a variable to a value that will be read as a result.
+
+### F59c - SQLite's terminal step code is 101, not 0
+
+**Symptom.** Every query in the crash harness "failed": `FAIL step=open detail=
+sqlite_master unreadable, rc 101`.
+
+**Cause.** `sqlite3_step` returns SQLITE_ROW (100) while rows remain and SQLITE_DONE (101)
+when the statement completes. Only `sqlite3_exec` uses SQLITE_OK (0) as its success code.
+A helper that returns the terminal step code therefore reports success as 101, and every
+`rc != 0` test rejects it.
+
+**Fix.** One shared predicate accepting 100, 101 and 0 for query results only. An Exec
+status stays a zero test, and a prepared INSERT still requires exactly 101.
+
+### F59d - an uncaught error is a modal dialog, and a modal dialog is a hang
+
+**Symptom.** The crash harness stopped at point 1 with no output and no exit code. Two
+full runs were killed after 600 seconds. The process was alive, its window was titled
+with the script name, and UI Automation read the dialog body: `Error: Invalid index.
+Specifically: 0` at `T11CrcTable[(t11Crc ^ NumGet(t11Buf, t11I, "UChar")) & 0xFF]`.
+
+**Cause, two layers.** The `Push`-built CRC table is a 1-based Array, so index 0 is
+invalid. And an uncaught error in AutoHotkey v2 raises a message box and waits for a
+human, so an unattended run blocks forever instead of failing.
+
+**Fix.** Index the table 1-based, `T11CrcTable[idx + 1]`, checked against the standard
+CRC-32 of the ASCII bytes `123456789`, which is 0xCBF43926. Register `OnError` in every
+script that can run unattended: write the error text, file, line, point and mode to that
+script's own trace, then `ExitApp` with a code the parent already treats as a failure.
+Never return 0 or 1 from an error handler: 0 hides the error and 1 brings the dialog back.
+
+**General rule.** A headless harness must be able to fail. Any process that can show a
+dialog is not headless.
+
+### F59e - a local variable shadows a function of the same name
+
+**Symptom.** The storage harness died before its first report line: `FATAL: This local
+variable has not been assigned a value.` with `A global declaration inside the function may
+be required.` pointing at `stage0_t9.ahk` line 87, a call to the report function
+`R("=== T9: ... ===")`. Nothing was wrong with that call. The same shape had already stopped
+the crash harness, where a local named `t11Digest` shadowed `class T11Digest`.
+
+**Cause.** AutoHotkey v2 identifiers are case-insensitive across kinds of name, so `r` and
+`R` are the same name. A local declared anywhere in a function body shadows a same-named
+function for the whole body, in any letter case, and regardless of where or whether the
+local is assigned. Every bare `R(...)` call in that body then resolves to the local variable,
+and reading it before assignment throws. This is not positional in the way it first appears:
+a local assigned near the end of the body still breaks a call near the top.
+
+**Proof.** Two probes on 2.0.26. A function with no local named `r` called `R()` successfully.
+A function containing `for r in rows` failed at its `R()` line with the message above. A
+function containing `for r in []`, a loop that never assigns, failed identically. Renaming the
+four loop variables cleared the loop case but the harness still failed at the same line,
+because two later `r := db.Exec(...)` assignments in the same function shadowed `R` just as
+effectively. Only renaming those as well fixed it.
+
+**Fix.** Rename the variable, never the function: `R()` is called from roughly two hundred
+places and the collision would reappear under a new name. Then scan the whole file, per
+function scope, for every identifier that is assigned, is a loop variable, or is a parameter,
+compared case-insensitively against every function and class name. A name that matches a
+function the same body never calls is inert and should be left alone rather than churned.
+
+**General rule.** In AutoHotkey v2 no local variable, loop variable or parameter may share a
+name with a function or class, in any letter case, anywhere in the body that calls it.
+
+### F59f - a global declared only inside a function is still unset
+
+**Symptom.** With the shadowing defect above cleared, the crash harness moved one failure
+deeper and stopped at `stage0_t11_lib.ahk:581`: `This global variable has not been assigned a
+value.` The line was `if (T11QpcFreq) {`, the guard written to test whether the value had been
+initialised yet.
+
+**Cause.** A `global X` statement inside a function does not create or default the variable; it
+only says "resolve this name at global scope". If nothing at module scope ever assigned `X`, the
+global holds nothing and the guard throws instead of returning false. `T11CrcTable` in the same
+file works only because line 188 assigns it at module scope before any function reads it.
+
+**Fix.** Assign every lazily initialised global at module scope with a sentinel (`T11QpcFreq :=
+0`, `T11CrcTable := 0`) so the first read is a defined value and the sentinel, not an
+exception, drives the lazy-init branch. A function that only reads such a global takes it from
+the initialiser's return value instead of declaring it `global` a second time.
+
+**General rule.** A `global` declaration in a function is not an initialisation. Module scope
+must assign the name first.

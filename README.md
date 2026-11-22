@@ -21,6 +21,43 @@ product code is written?** Every claim in these documents is backed by a
 logged measurement. Where a measurement failed or a result is unexplained,
 that is written down as well, rather than smoothed over.
 
+## What the tool is
+
+This is the intended product, written down so it can be judged before it is
+built. No product code exists yet; what exists is measurement, decisions and these
+documents. See docs/STATUS.md for what is real.
+
+A clipboard history for one power user on Windows. It records everything copied,
+keeps one item per unique content, and when something is copied again it moves the
+old item to the top instead of adding a duplicate. There is no history limit and no
+automatic cleanup. Nothing leaves the machine, and nothing is installed outside the
+application folder.
+
+Finding things is the point. The window is large rather than a popup, because the
+job is to recognise an item in about a second. Every kind tab and every time bucket
+carries a visible count, so the shape of the history is visible before anything is
+opened. Search works two ways: by keyword, which is exact and fast, and by
+description, which is how you find something whose words you have forgotten.
+
+## Images are deliberately different, and this is not a bug
+
+Read this before expecting anything else from the Images tab.
+
+- An image is saved only when the picture is the whole copy. Copying a web page
+  that contains pictures stores that page's text, not its pictures. If a picture is
+  wanted, it is copied on its own. This is the owner's own working habit, not a
+  limitation discovered later.
+- Pictures are stored as PNG files in a folder, never inside the database. The
+  history row is a card that points at the file.
+- An image row shows a small preview. Full size is never drawn inside the
+  application window; it opens in the system image viewer.
+- The Images tab is a fixed tab, always present, meant for browsing by hand.
+  There are expected to be only a few hundred images, so a person scans them
+  rather than searching them.
+- Images are not searched by meaning. They are not given to the AI layer at all.
+  An image is still findable by keyword through its source application and window
+  title, which is what the specification already provides.
+
 ## Ground rules that shaped everything
 
 - Timing targets are 15 ms. Everything is timed with the Windows

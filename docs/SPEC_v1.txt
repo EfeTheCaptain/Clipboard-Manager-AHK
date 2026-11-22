@@ -1,0 +1,209 @@
+Clipboard History Manager — Spec v1
+Working spec, 17 Nov 2026. Written for Efe and for opencode. Plain English on purpose.
+Read this first (for reviewers)
+You are asked to review the design of a small Windows clipboard history manager. Find what is wrong, missing or risky. Praise is not useful.
+• Read sections 1 to 13. Section 14 lists the questions.
+• Answer in short, plain English. Number your answers to match section 14. Give each problem a severity: high (breaks the goal or loses data), medium or low.
+• Say clearly what you could not verify. Give a source link for each technical claim.
+• Do not re-suggest ideas that section 10 lists as rejected, unless you can show the reason was wrong.
+• The owner accepted these on purpose: all copies are stored in plain form, there is no history limit, and there is no cleanup. Do not argue the decision. Check what could go wrong because of it, and how the tool would show it.
+• At the end, list the five changes that would help most.
+1. Goal
+A small, portable Windows tool. It records everything you copy. It keeps one item for each unique content, so copying the same thing again moves the old item to the top. Win+V brings the history back. No AI model. Local only. No cloud, no account.
+2. Locked decisions
+Platform and hotkey
+• Windows only in v1. A Linux version can be translated later.
+• Built in AutoHotkey v2, if the speed test passes (Section 6). If one part fails, only that part moves to Rust.
+• Hotkey: Win+V. AutoHotkey takes it from Windows.
+• The window opens in the center of the monitor where the mouse is.
+• The window is hidden from screen recording and screen sharing. A setting turns this on or off. Default: on.
+Portable
+• One folder holds everything: script, database, sqlite3.dll, settings file, Inbox, image folder, text folder. The database never leaves the tool's folder.
+• Nothing goes to AppData or the registry.
+• Paths inside the database are relative to the tool's folder. A path outside the folder is stored in full.
+• "Start with Windows" is a tray menu toggle. It creates or removes a shortcut in the Startup folder.
+What is saved
+• Everything is saved, including passwords. No secret filtering.
+• Skipped: file copies from Explorer, copies from Photoshop (an editable app ignore list; Stage 0 confirms what Photoshop really puts on the clipboard), empty copies, copies with only spaces or new lines.
+• No history limit. No cleanup rules. No age tiers. The window may show headings "Today / This week / Older", nothing more.
+• You delete one item at a time with the Del key.
+Kinds
+• text, link, list, code, table, web, image, image note.
+• Code is detected by shape only: several lines with indentation or symbols like { } ; =>. There is no app list in v1.
+3. How a copy is handled
+1.  Windows says the clipboard changed.
+2.  If the tool did it itself (a recall), stop.
+3.  If the same content arrives again within 1 second, count it as one copy. This guards against apps that announce one copy twice.
+4.  Read the clipboard. Retry a few times if it is locked.
+5.  Decide the kind. Skip what is on the skip list.
+6.  Tidy a copy of the content, then make a fingerprint (SHA-256) of the tidied copy.
+7.  Look for the fingerprint in the database.
+8.  Found: the old item moves to the top. Add 1 to its count. Update its last-copied time and latest source app. Add nothing else.
+9.  Not found: prepare the card (Section 4), save any file first, then write the whole card in one step.
+Tidy rules (only for the comparison, never for what is stored)
+• Text and lists: treat Windows and Unix line breaks as the same. Ignore spaces and empty lines at the very end.
+• Code: only the line-break fix and empty lines at the very end. Never touch indentation or inner spaces. One extra space makes a new item.
+• Links: lowercase the scheme and website name. Remove the known tracking tags utm_*, fbclid, gclid. Keep everything else (path case, #fragment, http vs https, tag order). The first copy stays as it was.
+• Images: the exact picture data.
+• Tables and web: compare the plain-text version.
+• The same words with different formatting count as the same item.
+• A short text inside a long text stays a separate item.
+3a. How the kind is decided
+The tool checks these rules from the top. The first rule that fits decides the kind. The rules below it are not checked.
+1.  Image: a picture is on the clipboard and there is no text.
+2.  Table: spreadsheet formats are present, or the copy has an HTML table, or the text has 2 or more lines and every line has the same number of tabs (at least one).
+3.  Link: one line, starts with http://, https:// or www., and has no spaces.
+4.  Code: 3 or more lines, with indentation or symbols such as { } ; =>. This rule runs before "web", so code copied from a web page is still code.
+5.  Web: HTML is present and no rule above matched.
+6.  List: 3 or more lines, each under about 80 characters, and not code.
+7.  Text: everything else.
+A wrong guess changes only the label and the tab. The tidy rule for code is stricter, so a wrong "code" label can create a few extra duplicates.
+4. The card
+One card per item:
+• ID (never changes)
+• Kind
+• Fingerprint
+• Text (plain text, used for search and recall)
+• Formatting copy: only for tables (the table structure, up to 1 MB)
+• Image: file path (relative), size, width and height
+• Source: app and window title
+• Trace: first copied, last copied, how many times, latest source app
+• Pinned (star)
+The card is built so that a full log of every copy can be added later without changing it.
+Images
+• Each image is saved at once as a PNG in the Inbox folder, before the card is written.
+• At the next start-up the tool moves Inbox images to the configured images folder (default: ClipboardImages next to the tool). A tray item "Sweep now" does the same.
+• If the tool dies during a move, the next start-up checks both folders and fixes the card.
+• If you copy an image that is already in the list but its file is gone, the tool saves it again.
+• If the images folder cannot be reached, images stay in the Inbox and the tool tries again next start-up.
+• File name: date, time, source app and 4 characters of the fingerprint, like 2026-11-17_143205_Chrome_a1b2.png.
+• An image over 10 MB is not saved. The card holds a note only: size, source app, time.
+• Transparency must survive. Stage 0 tests it.
+Large text and code
+• No size cap on text.
+• Text over 50 KB is saved as a .txt file in the ClipboardText folder (next to the tool). Same Inbox idea, same self-repair as images.
+• The database keeps the first 100 KB of every text for search. Words after that are not found by search.
+• Web copies are saved as plain text. Links and bold are lost.
+5. The window (Win+V)
+• Opens at once. It stays loaded and hidden between uses. The search box is ready, the newest item is selected.
+• Top: search box and tabs: All, Text, Links, Code, Tables, Web, Images.
+• Left: the list. Right: a preview pane showing the first 30 lines of the selected item, or the picture.
+• Each row: kind, source app, how long ago, "x3" if copied more than once, a star if pinned. Text rows show the first 2 lines, then "... +N lines, size". Rows have no thumbnails. An image row has no text, so its first line is [IMAGE] and the date and time. Its second line shows the source app, the size in pixels and the size in MB. An image note (too large to save) looks the same with [IMAGE NOTE].
+• The list loads the newest 100 and loads more on scroll. Pinned items come first.
+• Search: every word you type must appear in the item, in any order, capital letters ignored. It looks at the whole history. It also looks at the source app and the window title, so an image can be found by its app.
+Keys
+• Win+V: open or close
+• Type: search
+• Up / Down: move
+• Ctrl+Left / Ctrl+Right (or Tab): change tab
+• Enter: close the window, put the item on the clipboard, send Ctrl+V to the app you were in. Count and time update after the paste. If the paste fails, the item is already on the clipboard.
+• Del: remove the selected item at once, with no question. If it has a file, the file goes too.
+• Ctrl+P: pin or unpin
+• Esc: close
+6. Speed targets and the test
+Targets (my numbers, to be tested on your PC):
+• You copy: the tool finishes in under 50 ms.
+• Win+V to window shown: under 200 ms.
+• Search result after you stop typing: under 100 ms.
+• Picking an item: under 100 ms.
+• Memory: under 30 MB.
+• A very large image: the window may freeze under 1 second.
+The test runs with 5,000 and 20,000 fake items. It also times recall of a 2,500-line item, checks a transparent PNG, and checks window placement on monitors with different scaling.
+7. Build stages for opencode
+• Stage 0 — test script. About 60 lines. Prints the clipboard formats and a hash for each copy, saves a test row in SQLite, and times the targets above. Try it with copies from Photoshop, Premiere, a browser, Explorer, Excel, Notepad and the opencode terminal.
+• Stage 1 — capture, dedupe and storage. Sections 3 and 4, without the window.
+• Stage 2 — the window and recall. Section 5.
+• Stage 3 — images and large text. Inbox, PNG saving, sweep, self-repair, text files.
+• Stage 4 — polish. Tray menu, settings file, Start with Windows toggle, pins, screen-capture hiding switch.
+Each stage ends with a test you can run yourself.
+8. Parked ideas (not in v1)
+• Full log of every copy.
+• Search by meaning with a small local model (Needle 3 or similar). It would live in separate tables.
+• Deep search inside big text files.
+• Cache of the last 10 big items in memory, if the test shows slow recall.
+• Find a moved file again with the Everything app.
+• Code app list, manual kind change, undo for Del, image thumbnails.
+• Sync, tags, editing items, scripting, Linux version.
+9. Still open
+• Settled: the drive is local, not USB, and the database stays in the tool's folder. The settings window shows a tip that a database on an SSD is faster. The speed test gives the real numbers.
+• The speed test result. It confirms AutoHotkey or moves one part to Rust.
+• What Photoshop really puts on the clipboard. Stage 0 shows it.
+10. Background and why
+• Owner: a power user who copies a lot: links, text, lists, long text, code (up to 2,500 lines), tables and images. He wants every copy saved once and found fast with Win+V.
+• The problem: duplicates pile up, and the tools he tried fail. Windows Win+V keeps 25 items and clears them at reboot. Ditto was rejected. Ortu (Rust, Tauri, SQLite) stopped at 100 items in his use.
+• Existing tools, checked in their docs and not run: CopyQ (many features, 100,000 items per tab, scripting, ignore rules) and Ditto (SQLite, groups, an option to allow back-to-back duplicates). I found no statement that any of them removes duplicates across the whole history and counts them. This gap is the reason to build. It is not verified.
+• Rejected ideas: matching pictures by look; sync and cloud; encryption in v1; a readable mirror file for every item; moving old items into archive files; age tiers for speed; history limits and cleanup rules; secret filtering; an AI model in the copy path. Search by meaning with a small local model is parked, not rejected.
+• Why AutoHotkey v2: the owner can read and change it, and the hotkey, the window and the clipboard watcher are built in. It stays an open question until the speed test passes. The owner builds with the opencode coding agent.
+• Earlier research: six AI reports agreed on SQLite with a hash lookup. They disagreed on tidying a link before hashing, on the SQLite save mode, and on whether password managers mark their copies (the claim that they do not was wrong). We chose: compare a tidied copy but store the original, synchronous FULL, and no secret filtering by the owner's choice.
+11. Technical notes
+Checked against documentation
+• Windows sends WM_CLIPBOARDUPDATE to a window registered with AddClipboardFormatListener when the clipboard changes.
+• AutoHotkey loses a clipboard-change event if the clipboard changes again while the handler is still running. The handler must be short and use Critical.
+• ClipboardAll holds all formats, including pictures and formatting. Older docs warn that Excel cells can trigger a printer dialog.
+• SetWindowDisplayAffinity with WDA_EXCLUDEFROMCAPTURE hides a window from capture on Windows 10 version 2004 and newer. The window must belong to the calling process. It does not stop a camera.
+• Win+V is reserved by Windows. An AutoHotkey hotkey can take it. The registry value DisabledHotkeys is another way.
+• SQLite: WAL mode; synchronous FULL keeps the last write after a power loss. SQLite's own test says blobs under about 100 KB read faster inside the database than as separate files. Check on the target hardware.
+Not verified (assumptions)
+• Every speed target in section 6.
+• AutoHotkey memory use. One project claims 10 to 20 MB.
+• Calling sqlite3.dll and the Windows crypto functions from AutoHotkey with DllCall.
+• What Photoshop puts on the clipboard.
+• Whether AutoHotkey keeps PNG transparency when it puts a picture back on the clipboard.
+• That scanning 5,000 rows for a word is fast enough, and that a 100 KB search limit is acceptable.
+Database
+• File history.db in the tool's folder. Schema version in PRAGMA user_version.
+• Unique index on the fingerprint. Index on last copied. Index on kind.
+• WAL mode, synchronous FULL, busy timeout 3000 ms.
+12. Settings file and folders
+ClipboardManager/
+  clipboard.ahk        main script
+  AutoHotkey64.exe     portable runtime
+  sqlite3.dll
+  settings.ini
+  history.db           (+ history.db-wal, history.db-shm)
+  Inbox/               new images and big text before the sweep
+  ClipboardImages/     default images folder
+  ClipboardText/       big text files
+  logs/
+settings.ini keys and defaults
+• hotkey = #v
+• images_folder = ClipboardImages
+• text_folder = ClipboardText
+• hide_from_capture = 1
+• big_text_kb = 50
+• search_prefix_kb = 100
+• image_note_mb = 10
+• duplicate_guard_seconds = 1
+• first_rows = 100
+• row_lines = 2
+• preview_lines = 30
+• ignore_apps = Photoshop.exe
+• start_with_windows = 0
+The settings window shows a tip that a database on an SSD is faster.
+13. When things go wrong (proposed behavior)
+• Clipboard is locked by another app: retry 3 times (20, 50 and 150 ms). Then skip this copy and write a line in the log.
+• Database is busy: wait up to 3 seconds, then skip and log. The tool never crashes for this.
+• Disk is full or a write fails: show one tray message, keep running, skip the copy.
+• Database is damaged: at start-up run a quick integrity check. If it fails, rename the file to history.db.broken with the date, start a new database, and tell the owner.
+• Crash or power loss in the middle of work: a file is written before its card, and a card is written in one step. So there is never a half card. A leftover file in the Inbox is harmless and the next sweep handles it.
+• Tool started twice: the second one shows "already running" and exits.
+• Paste fails (for example in an administrator window): the item is already on the clipboard. Press Ctrl+V.
+• Another program owns Win+V: show a tray message and keep running.
+• Log: a small file in the logs folder, newest 1 MB kept. It holds kinds, sizes, timings and errors. It never holds clipboard content.
+14. Questions for reviewers (attack these)
+1.  Duplicates. Where can the tidy rules merge two items that should stay apart, or fail to merge two that should be one? Check links with tracking tags, web copies compared by plain text, code, and tables.
+2.  Missed copies. Where can a copy be lost? Check the AutoHotkey lost-event rule, the 1-second guard (can it swallow a real repeat?), delayed rendering, and a locked clipboard.
+3.  Language. Is AutoHotkey v2 the wrong choice for this scope? What breaks with time or size? Would Rust, Go, C# or Python be better, and why?
+4.  SQLite from AutoHotkey. What are the traps in calling sqlite3.dll and the Windows crypto functions with DllCall? Which existing wrapper would you use?
+5.  Search. Is scanning about 5,000 rows for words, with the first 100 KB of each text in the database, a sound design? What simpler or faster option exists?
+6.  Files and the sweep. Find races and failures in the Inbox, the start-up sweep, the self-repair, name collisions, and an unreachable folder.
+7.  Images. How do clipboard pictures lose transparency on Windows (DIB, PNG and other formats)? What is the safest way to save and restore them?
+8.  Kinds. Find inputs that the kind rules in section 3a label wrongly. Which wrong label does real harm?
+9.  Win+V. How reliable is taking Win+V with AutoHotkey? Check Start menu side effects, other tools that use the key, and Windows updates.
+10.  Auto-paste. When does a simulated Ctrl+V fail (terminals, administrator windows, remote desktop, focus races)? Is there a safer way?
+11.  Hiding from capture. What are the limits of hiding the window from screen recording and screen sharing?
+12.  Plain-text storage. All copies, including passwords, are stored unencrypted by the owner's choice. Which leak paths remain that he may not expect (backups, indexers such as Windows Search or Everything, logs, crash dumps)?
+13.  Growth. With no limit and no cleanup, what grows without bound, and how will the owner notice before it hurts?
+14.  Missing pieces. What does a builder need that this spec does not say?
+15.  Smaller v1. What would you cut from v1 without losing the goals in section 1?
+For each answer give: the problem, the severity, and the fix you suggest.

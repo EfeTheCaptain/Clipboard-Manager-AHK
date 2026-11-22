@@ -1,0 +1,103 @@
+Addendum to Spec v1
+Date: 20 November 2026.
+Companion to docs/SPEC_v1.txt. Where this file contradicts the spec,
+this file wins.
+
+DECISION A — no HTML converter
+The spec never required parsing HTML. A converter was built and parked.
+It took 249 ms for 100 KB and did not finish a 1.2 MB page in 4 minutes.
+The capture budget is 15 ms. The converter is under parked/ and is not
+part of v1. Web copies are stored as the plain text the source app
+provides (CF_UNICODETEXT). Tables are handled by the HTML blob rule
+below.
+
+DECISION B — 100 KB search prefix
+Already in the spec at settings.ini, search_prefix_kb = 100. Confirmed
+20 November 2026. Earlier work at 4 KB and 8 KB was a deviation from the
+spec, not a change to it. Reason: the owner copies code up to 2,500
+lines. A 4 KB prefix found a test phrase in 0 of 5,000 items; 8 KB found
+it in 5,000 of 5,000. 100 KB keeps a long file searchable.
+
+DECISION C — delete runs inline, card first, then file
+The spec's Section 13 says "a file is written before its card." That
+stays true for creating an item. For deleting an item, the order is the
+opposite.
+
+Delete sequence:
+1. Delete the card in SQLite. All three secure-delete steps:
+   secure_delete = ON, FTS5 secure-delete = 1, then a checkpoint.
+2. Delete the file with DeleteFile.
+
+Reason: a crash between the two steps leaves an orphan file, which is
+harmless and sweepable. A crash in the other order leaves a card
+pointing at a missing file, which is broken.
+
+Accepted cost: 7.13 ms median, 16.58 ms worst. Background delete is
+rejected because it leaves text on disk after the user thinks it is
+gone.
+
+SECTION 4 — formatting copy, replaced
+The spec says "Formatting copy: only for tables (the table structure, up
+to 1 MB)." That sentence is replaced.
+
+New rule:
+- Detect a table copy by a spreadsheet format on the clipboard, or by
+  "<table" in the HTML Format bytes.
+- For a table copy, store the entire HTML Format clipboard blob
+  verbatim in a nullable html_blob column. Header, context and fragment.
+  Do not strip, do not regenerate, do not parse.
+- Cap at 2 MB. Above that, store text only and mark the card
+  "rich formatting too large."
+- Dedupe: hash the plain text and hash the HTML bytes (from StartHTML to
+  EndHTML). Merge only when both match. A second table with the same
+  text but different HTML is a separate item.
+- On paste, write CF_UNICODETEXT and the stored HTML Format blob
+  unchanged.
+- Never render the stored HTML. The preview shows plain text only.
+
+SECTION 2 — image rule, DECIDED 20 November 2026
+The spec says "Image: a picture is on the clipboard and there is no
+text." That rule stays. It is no longer a problem to be fixed; it is the
+intended behaviour.
+
+Owner statement, 20 November 2026: "I don't copy whole pages along with
+their images. I copy whole pages mostly for their text. If I need images
+I copy them separately."
+
+Therefore:
+- An image is stored only when the picture is the whole copy. The
+  no-text condition in the spec is correct as written.
+- A page copy that carries both text and a picture stores the text. The
+  picture is discarded. This is intended, not a known limitation.
+- Images are never passed to the AI layer and are never retrieved by
+  meaning. They are still retrieved by keyword through source app and
+  window title, which the spec already provides in Section 5.
+- The Images tab is a permanent tab for browsing by hand. A few hundred
+  images is the expected order of magnitude.
+
+Rejected option, recorded so it is not revisited: "capture both, kind
+stays the text kind, the image is a secondary payload on the same card."
+It was rejected because the owner never wants a page's picture, and it
+would multiply the Images tab with pictures the browser generated.
+
+This decision must appear near the top of the application's own
+description, so the tool does not advertise a capability it does not
+have. See README.md, section "Images are deliberately different".
+
+SECTION 3a — confirmed, unchanged
+Rule 1 of Section 3a, "Image: a picture is on the clipboard and there is
+no text", is correct and needs no change. The earlier note that it would
+have to change together with Section 2 is withdrawn: Section 2 was
+decided in favour of the existing rule.
+
+OUT OF SCOPE FOR v1
+- HTML converter (parked).
+- RTF capture (optional, not required).
+- Rendering stored HTML anywhere.
+- Same-text-group UI flag for tables with different HTML.
+
+RELATED FILES
+- docs/SPEC_v1.txt — the original spec, unchanged.
+- docs/DECISIONS.md — decisions D35, D37 and others, with evidence.
+- parked/ — the converter and its tests.
+- modules/ — the preserved Stage 0 modules.
