@@ -24,6 +24,10 @@
 !/docs/
 !/docs/**
 
+# the Stage 0 report is the one measurement record kept in the repo;
+# its harness, raw logs and result files stay ignored
+!/stage0_report.txt
+
 # standalone clipboard logger (tracked)
 !/stage0_clipboard_logger.ahk
 !/selftest.ahk

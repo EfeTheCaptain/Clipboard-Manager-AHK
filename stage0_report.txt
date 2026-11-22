@@ -1,0 +1,200 @@
+=== STAGE 0 REPORT ===
+Generated: 2026-11-22
+Supersedes the 2026-11-17 report, which contained three claims later work disproved.
+
+=== WHAT THIS FILE IS ===
+
+A short record of what Stage 0 measured, and where the detail lives. The
+authoritative tables are docs/ROADMAP.md sections 5.2 to 5.5. This file does not
+duplicate them; it cites them and adds the results measured after they were written.
+
+Nothing in this file is a window measurement. Stage 0 has no product window, so
+every memory and freeze figure here is the storage path inside a harness process.
+
+=== CORRECTIONS TO THE 2026-11-17 REPORT ===
+
+1. "AHK v2 has a practical limit of ~8 function definitions per script"
+   FALSE. stage0_t9.ahk alone defines 31 functions and runs. So do selftest.ahk,
+   stage0_t11_lib.ahk and the others. Nothing in this tree needed splitting for
+   that reason. The real cause of the early failures was a different problem,
+   recorded as F59e in docs/FIXES.md: a local variable, loop variable or
+   parameter whose name equals a function name in any letter case shadows that
+   function for the whole function body.
+
+2. "SQLite integration BLOCKED: DllCall to sqlite3_open hangs"
+   FALSE. SQLite 3.50.4 works throughout this tree: the storage corpus load,
+   the FTS5 queries, the crash harness and the selftest all use it. The old
+   note described an early attempt that called function pointers obtained from
+   LoadLibrary. The wrapper in stage0_lib/ path works and is what is used.
+
+3. "T6: custom AHK fingerprint, not BCrypt. BCrypt would be faster."
+   Superseded. The shipped path uses Windows BCrypt. Both are measured in
+   docs/ROADMAP.md 5.3, and the difference is four orders of magnitude, not a
+   marginal gain.
+
+=== ENVIRONMENT ===
+
+Recorded 2026-11-17, re-confirmed where noted.
+
+  QPC resolution: 0.1 us (re-confirmed: 10 000 000 Hz in the T9 run)
+  OS: Windows 11 IoT Enterprise LTSC 2024, build 26100
+  AHK: v2.0.26 at C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe
+  SQLite: 3.50.4, loaded by the wrapper in stage0_lib/
+  Disk for harness output: SSD, CT1000P3PSSD8
+  Monitors: 2560x1440 at 0,0 and 1920x1200 at -1920,0, both at 96 DPI
+  Windows clipboard history (HKCU): off
+  OneDrive redirection of the history folder: no
+  WER LocalDumps: a Ditto.exe subkey only. No per-executable rule for
+    AutoHotkey64.exe. No dump was requested or produced, and no fault was
+    raised deliberately, because a WER dialog on an unattended desktop is
+    indistinguishable from a hang.
+
+=== MEASURED RESULTS ===
+
+T5 storage and search: see docs/ROADMAP.md 5.2. Those figures are from a 191-word
+English corpus with a mean row of 4 649 bytes at 50 000 rows, and they must be
+quoted from there, never from the earlier hex-token runs which measured a
+different thing.
+
+T6 hashing: see docs/ROADMAP.md 5.3. Summary: BCrypt is 4.7 us for 1 KB, while a
+hand-written SHA-256 in AutoHotkey is 3.95 ms for the same input, 841 times
+slower. At 50 MB BCrypt takes 23.34 ms, so large content cannot hash inside the
+15 ms capture budget.
+
+T9 memory and freeze, storage path only. Two full runs, both exit 0, no warnings.
+Private working set in MiB, five samples per phase, shown as min / median / max
+where the samples differed:
+
+  phase                                     run B              run C
+  P0 startup after includes                 5.17 / 5.17 / 5.17  5.16 / 5.16 / 5.16
+  P1 empty product schema open              5.39 / 5.39 / 5.39  5.40 / 5.40 / 5.40
+  P2 50 000 rows loaded                    11.48 / 11.48 / 11.48  10.59 / 10.59 / 10.59
+  P3 after 400 FTS queries                 20.05 / 20.05 / 20.05  19.64 / 19.64 / 19.64
+  P4 five 4K images saved to disk          26.44 / 26.44 / 26.44  25.96 / 25.96 / 25.96
+  P5 after cleanup and closing the database 23.91 / 23.91 / 23.91  23.15 / 23.15 / 23.15
+
+  P2 loaded 50 000 rows with a mean body of 4 656 and 4 528 bytes, in 11 644 ms
+  and 11 162 ms, leaving a 642.82 and 647.34 MiB database file. That corpus is
+  T9's own and is not the ROADMAP 5.2 corpus.
+
+T9 Q3: pause while a 3840x2160 image is read off the clipboard, hashed, written
+and its size read. Ten runs per suite.
+
+  quantity                run B min / median / max      run C min / median / max
+  clipboard read (us)     1250.1 / 7052.4 / 18818.1      1159.1 / 1275.8 / 1377.6
+  hash (us)               2203.9 / 2235.3 / 2441.9       2198.4 / 2204.9 / 2401.3
+  write (us)              1303.5 / 1995.2 / 2234.6       1220.0 / 1456.0 / 1684.1
+  total (us)              4952.3 / 11279.2 / 22358.2     4691.1 / 5078.6 / 5263.7
+
+  The whole spread is in the clipboard read. Hash and write medians moved by
+  less than 0.6 ms between the two suites, while the total median moved from
+  5.08 to 11.28 ms. Report both; a single suite would have been misleading.
+  PNG payload identical in all twenty runs: 4 994 322 bytes, hash prefix
+  1fb95990cae3e964.
+
+T9 Q4: pause while a 50 MB ASCII text copy is read, UTF-8 encoded, hashed,
+written, measured and deleted. Five runs per suite.
+
+  quantity                run B min / median / max      run C min / median / max
+  clipboard read (us)     61987.2 / 72682.5 / 81398.1    65195.9 / 80962.2 / 95949.1
+  utf8 encode (us)        96158.5 / 100958.9 / 108953.6  85481.4 / 92702.8 / 132647.4
+  bcrypt (us)             22560.9 / 22990.8 / 24162.6    22490.3 / 23020.4 / 36244.0
+  write (us)              31595.9 / 35574.4 / 41882.7    27129.1 / 32764.6 / 44629.1
+  total (us)              226443.8 / 234545.9 / 252812.3 203639.4 / 247177.7 / 287272.5
+
+  All five runs in a suite hashed identically: 50 000 000 characters, 50 000 000
+  bytes, hash prefix 363c4d0004a10ee6. The text is encoded in the same process,
+  so the encode is a real cost of this path and is not part of BCrypt.
+
+T9 Q2: does retained memory scale with saved image size? Three samples before,
+five after, per size, run B shown, run C repeated the same suite.
+
+  size         pixels    png bytes   after median MiB   delta median MiB
+  64x64          4 096        4 321      25.33             0.02
+  512x512      262 144      242 439      25.27            -0.05
+  3840x2160  8 294 400    5 019 846      25.26            -0.02
+
+  PNG bytes grew 1 161.7x and pixels 2 025.0x while the after-median private
+  working set went from 25.33 MiB at 64x64 to 25.26 MiB at 3840x2160, a move of
+  -0.07 MiB. Run C went from 24.95 to 24.93 MiB, a move of -0.02 MiB. The save
+  path keeps neither the PNG buffer nor the decoded frame.
+
+T11 crash safety: eight runs, four crash points each in two death modes, all
+eight verdicts PASS, parent exit 0. Sizes left behind, in bytes:
+
+  point  mode  child exit  database  write-ahead log  image files  assertions
+  1      exit  11          98 304    0                 4 713        18
+  1      kill   1          98 304    0                 4 713        18
+  2      exit  12          98 304    346 112           0            18
+  2      kill   1          98 304    346 112           0            18
+  3      exit  13          98 304    37 112            0            18
+  3      kill   1          98 304    37 112            0            18
+  4      exit  14          98 304    0                 4 713        19
+  4      kill   1          98 304    0                 4 713        19
+
+  The split is the evidence. Points 1 and 4 leave an image file and no
+  uncommitted log; points 2 and 3 leave the log and no file. That is the write
+  order in spec section 13 and addendum Decision C: a file is written before its
+  card, and a card is deleted before its file. A committed card survived a
+  crash before its checkpoint (point 3, 37 112 bytes in the log).
+
+  What T11 does not test: power loss. TerminateProcess and ExitApp stop a
+  process; they do not stop a machine, so the disk cache is never lost and no
+  sector is half written.
+
+Privacy and the write-ahead log: selftest.ahk, 16 assertions, 0 failures, exit 0.
+The measured result is that a token's plaintext survives in the log both after
+an insert and after a delete, twice in each case, and only a checkpoint removes
+it. secure_delete and FTS5 secure-delete zero only the pages a delete rewrites.
+Deleting a card therefore requires a checkpoint to make the removal real on disk.
+
+=== TARGETS ===
+
+Spec targets are quoted from docs/SPEC_v1.txt section 6. The capture budget of
+15 ms comes from docs/SPEC_v1_addendum.txt and is a budget for a copy, never for
+a search.
+
+  target                                        line            result
+  You copy, finish in under 50 ms               105, 4K image   MEETS: 4.69 to 22.36 ms worst
+  You copy, finish in under 50 ms               105, 50 MB text MISSES: 203.6 to 287.3 ms worst
+  Capture budget 15 ms                          addendum, 4K    MISSES at worst: 22.36 ms
+  Capture budget 15 ms                          addendum, 50 MB MISSES: 203.6 ms at best
+  Freeze on 4K screenshot and 50 MB text        under 1 s       MEETS: 287.3 ms worst
+  Search result after typing stops, 50 000 rows 107             MEETS: ROADMAP 5.2, 67.5 ms median, 68.9 ms maximum
+  Memory, storage path at 50 000 rows           109, 30 MB      STORAGE PATH ONLY: 19.6 to 20.1 MiB for the harness
+  Crash safety, no duplicate, orphan or lost    13, addendum C  MEETS: 8 of 8 runs
+  Handler-only 1 KB text                        under 2 ms      NOT TESTED
+  Worker 1 KB text before commit                under 50 ms     NOT TESTED
+  Win+V to window shown                         106             NOT TESTED
+  Pick an item to clipboard                     108             NOT TESTED
+  Idle memory of a window at 20 000 rows        109             NOT TESTED
+  Missed copies at 0, 50, 100, 200, 500 ms gaps                 NOT TESTED
+  Turkish tokenizer, Y of 18                                   NOT TESTED
+  Image alpha through PNG and back, 4 cases                    NOT TESTED
+
+Every row marked NOT TESTED needs the product, which does not exist at Stage 0.
+The 4K and 50 MB capture rows are not a window measurement either: they time the
+storage path in a harness process, with no window present, so they bound what the
+storage path costs and nothing else.
+
+=== PENDING MANUAL CHECKS ===
+
+  - Start menu flash on Win+V, both press orders
+  - Windows clipboard history panel appears
+  - Win+V while Windows Terminal has focus
+  - Win+V while Task Manager, elevated, has focus
+  - Window correct on a second monitor with different scaling
+  - Window absent from a screen recording
+  - Win+Alt+V registers in Notepad, the manager window, Task Manager, and with
+    a Turkish keyboard
+  - Paste verified twenty times in Notepad, plus focus loss, Task Manager,
+    Terminal and an elevated PowerShell
+
+=== WHERE THE FULL TABLES LIVE ===
+
+docs/ROADMAP.md 5.2  storage and search, the word corpus
+docs/ROADMAP.md 5.3  hashing
+docs/ROADMAP.md 5.4  window, hotkey, paste, delete
+docs/ROADMAP.md 5.5  watchdog
+docs/FIXES.md        every defect found, with its measurement and its fix
+docs/STATUS.md       what is done and what is not
