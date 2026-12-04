@@ -6,6 +6,7 @@
 
 class SQLiteTest {
     static db := 0
+    static dbPath := ""
     static stmtCache := Map()
     static sqliteVersion := ""
     static compileOptions := ""
@@ -13,11 +14,27 @@ class SQLiteTest {
     static sqlite342Plus := false
 
     static Init(dbPath, create := true) {
+        ; GetDBSize/GetWALSize read this back, so it must be recorded here
+        SQLiteTest.dbPath := dbPath
         flags := 0x00000002 | 0x00000004  ; SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
         if !create
             flags := 0x00000001  ; SQLITE_OPEN_READONLY
         
-        rc := DllCall("sqlite3_open_v2", "Str", dbPath, "Ptr*", SQLiteTest.db, "Int", flags, "Ptr", 0, "Int")
+        ; The SQLite C API must be initialised before the first real call. Without
+        ; this, sqlite3_open_v2 raises 0xc0000005 on this build even though the
+        ; library itself is present and reports its version.
+        dllAbs := A_ScriptDir . "\sqlite3.dll"
+        DllCall("LoadLibraryW", "WStr", dllAbs, "Ptr")
+        DllCall("sqlite3.dll\sqlite3_initialize", "Int")
+
+        ; Out-params must be written as &local on AHK v2: a bare variable name is
+        ; accepted silently and the handle comes back as 0, which then makes every
+        ; later call return SQLITE_MISUSE(21). "&" also cannot take a class
+        ; property, so the handle lands in a local and is copied across.
+        pdb := SQLiteTest._U8(dbPath)
+        hDb := 0
+        rc := DllCall("sqlite3.dll\sqlite3_open_v2", "Ptr", pdb.Ptr, "Ptr*", &hDb, "Int", flags, "Ptr", 0, "Int")
+        SQLiteTest.db := hDb
         if rc != 0 {
             throw "sqlite3_open_v2 failed: " rc
         }
@@ -29,24 +46,30 @@ class SQLiteTest {
         }
         
         ; Get version
-        SQLiteTest.sqliteVersion := StrGet(DllCall("sqlite3_libversion", "Ptr"), "UTF-8")
+        SQLiteTest.sqliteVersion := StrGet(DllCall("sqlite3.dll\sqlite3_libversion", "Ptr"), "UTF-8")
         
         ; Get compile options
         stmt := 0
-        rc := DllCall("sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Str", "PRAGMA compile_options", "Int", -1, "Ptr*", stmt, "Ptr", 0, "Int")
+        pcb := SQLiteTest._U8("PRAGMA compile_options")
+        rc := DllCall("sqlite3.dll\sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Ptr", pcb.Ptr, "Int", -1, "Ptr*", &stmt, "Ptr", 0, "Int")
         if rc = 0 {
             opts := []
-            while DllCall("sqlite3_step", "Ptr", stmt) = 100 {  ; SQLITE_ROW
-                opt := StrGet(DllCall("sqlite3_column_text", "Ptr", stmt, "Int", 0, "Ptr"), "UTF-8")
+            while DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt) = 100 {  ; SQLITE_ROW
+                opt := StrGet(DllCall("sqlite3.dll\sqlite3_column_text", "Ptr", stmt, "Int", 0, "Ptr"), "UTF-8")
                 opts.Push(opt)
             }
-            DllCall("sqlite3_finalize", "Ptr", stmt)
-            SQLiteTest.compileOptions := opts.Join(" ")
+            DllCall("sqlite3.dll\sqlite3_finalize", "Ptr", stmt)
+            ; v1's Array.Join() does not exist in AHK v2; build the string here
+            joined := ""
+            for _, o in opts
+                joined .= (joined = "" ? "" : " ") . o
+            SQLiteTest.compileOptions := joined
             SQLiteTest.fts5Enabled := InStr(SQLiteTest.compileOptions, "FTS5") > 0
         }
         
         ; Check version >= 3.42
-        parts := SQLiteTest.sqliteVersion.Split(".")
+        ; v1's String.Split() does not exist in AHK v2; StrSplit returns an Array
+        parts := StrSplit(SQLiteTest.sqliteVersion, ".")
         major := parts[1], minor := parts[2], patch := parts[3]
         SQLiteTest.sqlite342Plus := (major > 3) || (major = 3 && minor > 42) || (major = 3 && minor = 42 && patch >= 0)
         
@@ -61,13 +84,17 @@ class SQLiteTest {
 
     static Exec(sql) {
         stmt := 0
-        rc := DllCall("sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Str", sql, "Int", -1, "Ptr*", stmt, "Ptr", 0, "Int")
+        sb := SQLiteTest._U8(sql)
+        rc := DllCall("sqlite3.dll\sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Ptr", sb.Ptr, "Int", -1, "Ptr*", &stmt, "Ptr", 0, "Int")
         if rc != 0 {
             throw "prepare failed (" rc "): " sql
         }
-        rc := DllCall("sqlite3_step", "Ptr", stmt)
-        DllCall("sqlite3_finalize", "Ptr", stmt)
-        if rc != 101 {  ; SQLITE_DONE
+        rc := DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt)
+        DllCall("sqlite3.dll\sqlite3_finalize", "Ptr", stmt)
+        ; SQLITE_DONE(101) is the normal completion. SQLITE_ROW(100) is also a
+        ; success here: PRAGMA journal_mode=WAL returns the new mode as a row.
+        ; Finalizing discards any unstepped row, so accepting 100 is safe.
+        if rc != 101 && rc != 100 {  ; SQLITE_DONE or SQLITE_ROW
             throw "exec failed (" rc "): " sql
         }
     }
@@ -75,24 +102,24 @@ class SQLiteTest {
     static Query(sql, params*) {
         stmt := SQLiteTest._Prepare(sql)
         for i, param in params
-            SQLiteTest._Bind(stmt, i + 1, param)
+            SQLiteTest._Bind(stmt, i, param)
         rows := []
-        while DllCall("sqlite3_step", "Ptr", stmt) = 100 {
+        while DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt) = 100 {
             row := Map()
-            cols := DllCall("sqlite3_column_count", "Ptr", stmt, "Int")
+            cols := DllCall("sqlite3.dll\sqlite3_column_count", "Ptr", stmt, "Int")
             Loop cols {
-                name := StrGet(DllCall("sqlite3_column_name", "Ptr", stmt, "Int", A_Index - 1, "Ptr"), "UTF-8")
-                type := DllCall("sqlite3_column_type", "Ptr", stmt, "Int", A_Index - 1, "Int")
+                name := StrGet(DllCall("sqlite3.dll\sqlite3_column_name", "Ptr", stmt, "Int", A_Index - 1, "Ptr"), "UTF-8")
+                type := DllCall("sqlite3.dll\sqlite3_column_type", "Ptr", stmt, "Int", A_Index - 1, "Int")
                 val := ""
                 if type = 1 {  ; INTEGER
-                    val := DllCall("sqlite3_column_int64", "Ptr", stmt, "Int", A_Index - 1, "Int64")
+                    val := DllCall("sqlite3.dll\sqlite3_column_int64", "Ptr", stmt, "Int", A_Index - 1, "Int64")
                 } else if type = 2 {  ; FLOAT
-                    val := DllCall("sqlite3_column_double", "Ptr", stmt, "Int", A_Index - 1, "Double")
+                    val := DllCall("sqlite3.dll\sqlite3_column_double", "Ptr", stmt, "Int", A_Index - 1, "Double")
                 } else if type = 3 {  ; TEXT
-                    val := StrGet(DllCall("sqlite3_column_text", "Ptr", stmt, "Int", A_Index - 1, "Ptr"), "UTF-8")
+                    val := StrGet(DllCall("sqlite3.dll\sqlite3_column_text", "Ptr", stmt, "Int", A_Index - 1, "Ptr"), "UTF-8")
                 } else if type = 4 {  ; BLOB
-                    bytes := DllCall("sqlite3_column_bytes", "Ptr", stmt, "Int", A_Index - 1, "Int")
-                    ptr := DllCall("sqlite3_column_blob", "Ptr", stmt, "Int", A_Index - 1, "Ptr")
+                    bytes := DllCall("sqlite3.dll\sqlite3_column_bytes", "Ptr", stmt, "Int", A_Index - 1, "Int")
+                    ptr := DllCall("sqlite3.dll\sqlite3_column_blob", "Ptr", stmt, "Int", A_Index - 1, "Ptr")
                     buf := Buffer(bytes)
                     DllCall("RtlMoveMemory", "Ptr", &buf, "Ptr", ptr, "UPtr", bytes)
                     val := buf
@@ -103,7 +130,7 @@ class SQLiteTest {
             }
             rows.Push(row)
         }
-        DllCall("sqlite3_reset", "Ptr", stmt)
+        DllCall("sqlite3.dll\sqlite3_reset", "Ptr", stmt)
         return rows
     }
 
@@ -111,25 +138,38 @@ class SQLiteTest {
         if SQLiteTest.stmtCache.Has(sql)
             return SQLiteTest.stmtCache[sql]
         stmt := 0
-        rc := DllCall("sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Str", sql, "Int", -1, "Ptr*", stmt, "Ptr", 0, "Int")
+        sb := SQLiteTest._U8(sql)
+        rc := DllCall("sqlite3.dll\sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Ptr", sb.Ptr, "Int", -1, "Ptr*", &stmt, "Ptr", 0, "Int")
         if rc != 0
             throw "prepare failed (" rc "): " sql
         SQLiteTest.stmtCache[sql] := stmt
         return stmt
     }
 
+    ; AutoHotkey v2's "Str" is UTF-16; the SQLite C API takes 1-byte UTF-8. Handing
+    ; "Str" to sqlite3_open_v2/prepare_v2/bind_text therefore arrives as text cut
+    ; at its first 0x00 byte. Every string given to SQLite is converted here first.
+    ; The caller must keep the returned Buffer alive across the DllCall.
+    static _U8(s) {
+        b := Buffer(StrPut(s, "UTF-8"), 0)
+        StrPut(s, b, "UTF-8")
+        return b
+    }
+
     static _Bind(stmt, idx, val) {
         rc := 0
-        if IsObject(val) && val.HasKey("blob") {
-            rc := DllCall("sqlite3_bind_blob", "Ptr", stmt, "Int", idx, "Ptr", &val.blob, "Int", val.blob.Size, "Ptr", 0)
+        if Type(val) = "Object" && val.Has("blob") {
+            rc := DllCall("sqlite3.dll\sqlite3_bind_blob", "Ptr", stmt, "Int", idx, "Ptr", val.blob.Ptr, "Int", val.blob.Size, "Ptr", 0)
         } else if val = "" {
-            rc := DllCall("sqlite3_bind_null", "Ptr", stmt, "Int", idx)
+            rc := DllCall("sqlite3.dll\sqlite3_bind_null", "Ptr", stmt, "Int", idx)
         } else if InStr(Type(val), "Integer") {
-            rc := DllCall("sqlite3_bind_int64", "Ptr", stmt, "Int", idx, "Int64", val)
+            rc := DllCall("sqlite3.dll\sqlite3_bind_int64", "Ptr", stmt, "Int", idx, "Int64", val)
         } else if InStr(Type(val), "Float") || InStr(Type(val), "Double") {
-            rc := DllCall("sqlite3_bind_double", "Ptr", stmt, "Int", idx, "Double", val)
+            rc := DllCall("sqlite3.dll\sqlite3_bind_double", "Ptr", stmt, "Int", idx, "Double", val)
         } else {
-            rc := DllCall("sqlite3_bind_text", "Ptr", stmt, "Int", idx, "Str", val, "Int", -1, "Ptr", 0)
+            ; text goes to SQLite as a UTF-8 buffer, kept alive for the call
+            tb := SQLiteTest._U8(val)
+            rc := DllCall("sqlite3.dll\sqlite3_bind_text", "Ptr", stmt, "Int", idx, "Ptr", tb.Ptr, "Int", -1, "Ptr", -1)
         }
         if rc != 0
             throw "bind failed (" rc ")"
@@ -137,92 +177,41 @@ class SQLiteTest {
 
     static CreateSchema(searchPrefixKb := 4) {
         prefixChars := searchPrefixKb * 1024
-        SQLiteTest.Exec("
-            CREATE TABLE IF NOT EXISTS items (
-                id INTEGER PRIMARY KEY,
-                fingerprint TEXT NOT NULL UNIQUE,
-                text_content TEXT,
-                prefix TEXT,
-                format TEXT,
-                size INTEGER,
-                timestamp INTEGER,
-                path TEXT
-            )
-        ")
-        SQLiteTest.Exec("
-            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-                text_content,
-                content='items',
-                content_rowid='id',
-                tokenize='unicode61 remove_diacritics 2'
-            )
-        ")
-        SQLiteTest.Exec("
-            CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
-                INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content);
-            END
-        ")
-        SQLiteTest.Exec("
-            CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
-                INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content);
-            END
-        ")
-        SQLiteTest.Exec("
-            CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
-                INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content);
-                INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content);
-            END
-        ")
+        SQLiteTest.Exec(
+            " CREATE TABLE IF NOT EXISTS items ( id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, text_content TEXT, prefix TEXT, format TEXT, size INTEGER, timestamp INTEGER, path TEXT )")
+        SQLiteTest.Exec(
+            " CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5( text_content, content='items', content_rowid='id', tokenize='unicode61 remove_diacritics 2' )")
+        SQLiteTest.Exec(
+            " CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
+        SQLiteTest.Exec(
+            " CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); END")
+        SQLiteTest.Exec(
+            " CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
     }
 
     static CreateSchemaTrigram(searchPrefixKb := 4) {
         prefixChars := searchPrefixKb * 1024
-        SQLiteTest.Exec("
-            CREATE TABLE IF NOT EXISTS items (
-                id INTEGER PRIMARY KEY,
-                fingerprint TEXT NOT NULL UNIQUE,
-                text_content TEXT,
-                prefix TEXT,
-                format TEXT,
-                size INTEGER,
-                timestamp INTEGER,
-                path TEXT
-            )
-        ")
-        SQLiteTest.Exec("
-            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-                text_content,
-                content='items',
-                content_rowid='id',
-                tokenize='trigram'
-            )
-        ")
-        SQLiteTest.Exec("
-            CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
-                INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content);
-            END
-        ")
-        SQLiteTest.Exec("
-            CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
-                INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content);
-            END
-        ")
-        SQLiteTest.Exec("
-            CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
-                INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content);
-                INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content);
-            END
-        ")
+        SQLiteTest.Exec(
+            " CREATE TABLE IF NOT EXISTS items ( id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, text_content TEXT, prefix TEXT, format TEXT, size INTEGER, timestamp INTEGER, path TEXT )")
+        SQLiteTest.Exec(
+            " CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5( text_content, content='items', content_rowid='id', tokenize='trigram' )")
+        SQLiteTest.Exec(
+            " CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
+        SQLiteTest.Exec(
+            " CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); END")
+        SQLiteTest.Exec(
+            " CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
     }
 
     static InsertText(fingerprint, text, format, size, path := "") {
         prefix := SubStr(text, 1, 4096)  ; 4KB default, overridden by caller
         ts := QPC.Now()
+        stmt := 0
         SQLiteTest.Exec("BEGIN IMMEDIATE")
         try {
-            rc := DllCall("sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Str", 
-                "INSERT INTO items (fingerprint, text_content, prefix, format, size, timestamp, path) VALUES (?, ?, ?, ?, ?, ?, ?)", 
-                "Int", -1, "Ptr*", stmt, "Ptr", 0, "Int")
+            ib := SQLiteTest._U8("INSERT INTO items (fingerprint, text_content, prefix, format, size, timestamp, path) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            rc := DllCall("sqlite3.dll\sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Ptr", ib.Ptr,
+                "Int", -1, "Ptr*", &stmt, "Ptr", 0, "Int")
             if rc = 0 {
                 SQLiteTest._Bind(stmt, 1, fingerprint)
                 SQLiteTest._Bind(stmt, 2, text)
@@ -231,12 +220,12 @@ class SQLiteTest {
                 SQLiteTest._Bind(stmt, 5, size)
                 SQLiteTest._Bind(stmt, 6, ts)
                 SQLiteTest._Bind(stmt, 7, path)
-                rc := DllCall("sqlite3_step", "Ptr", stmt)
-                DllCall("sqlite3_finalize", "Ptr", stmt)
+                rc := DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt)
+                DllCall("sqlite3.dll\sqlite3_finalize", "Ptr", stmt)
             }
             SQLiteTest.Exec("COMMIT")
             return rc = 101  ; SQLITE_DONE
-        } catch e {
+        } catch as e {
             SQLiteTest.Exec("ROLLBACK")
             throw e
         }
@@ -252,16 +241,16 @@ class SQLiteTest {
         SQLiteTest._Bind(stmt, 5, size)
         SQLiteTest._Bind(stmt, 6, ts)
         SQLiteTest._Bind(stmt, 7, path)
-        rc := DllCall("sqlite3_step", "Ptr", stmt)
-        DllCall("sqlite3_reset", "Ptr", stmt)
+        rc := DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt)
+        DllCall("sqlite3.dll\sqlite3_reset", "Ptr", stmt)
         return rc = 101
     }
 
     static PrepareInsert() {
         stmt := 0
-        rc := DllCall("sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Str", 
-            "INSERT INTO items (fingerprint, text_content, prefix, format, size, timestamp, path) VALUES (?, ?, ?, ?, ?, ?, ?)", 
-            "Int", -1, "Ptr*", stmt, "Ptr", 0, "Int")
+        ib := SQLiteTest._U8("INSERT INTO items (fingerprint, text_content, prefix, format, size, timestamp, path) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        rc := DllCall("sqlite3.dll\sqlite3_prepare_v2", "Ptr", SQLiteTest.db, "Ptr", ib.Ptr,
+            "Int", -1, "Ptr*", &stmt, "Ptr", 0, "Int")
         if rc != 0
             throw "prepare insert failed: " rc
         return stmt
@@ -283,7 +272,7 @@ class SQLiteTest {
 
     static GetRowCount() {
         rows := SQLiteTest.Query("SELECT COUNT(*) as c FROM items")
-        return rows[0].c
+        return rows[1]["c"]
     }
 
     static GetDBSize() {
@@ -302,7 +291,7 @@ class SQLiteTest {
 
     static IncrementalVacuum(pages := 1000) {
         rows := SQLiteTest.Query("PRAGMA incremental_vacuum(" pages ")")
-        return rows.Length > 0 ? rows[0][1] : 0
+        return rows.Length > 0 ? rows[1][1] : 0
     }
 
     static SearchForString(str) {
@@ -314,10 +303,10 @@ class SQLiteTest {
 
     static Close() {
         for _, stmt in SQLiteTest.stmtCache
-            DllCall("sqlite3_finalize", "Ptr", stmt)
+            DllCall("sqlite3.dll\sqlite3_finalize", "Ptr", stmt)
         SQLiteTest.stmtCache.Clear()
         if SQLiteTest.db
-            DllCall("sqlite3_close", "Ptr", SQLiteTest.db)
+            DllCall("sqlite3.dll\sqlite3_close", "Ptr", SQLiteTest.db)
         SQLiteTest.db := 0
     }
 }
