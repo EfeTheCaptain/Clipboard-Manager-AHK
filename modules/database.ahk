@@ -12,10 +12,12 @@ class SQLiteTest {
     static compileOptions := ""
     static fts5Enabled := false
     static sqlite342Plus := false
+    static lastTs := 0
 
     static Init(dbPath, create := true) {
         ; GetDBSize/GetWALSize read this back, so it must be recorded here
         SQLiteTest.dbPath := dbPath
+        SQLiteTest.lastTs := 0
         flags := 0x00000002 | 0x00000004  ; SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
         if !create
             flags := 0x00000001  ; SQLITE_OPEN_READONLY
@@ -211,8 +213,10 @@ class SQLiteTest {
 
     static InsertText(fingerprint, text, format, size, path := "") {
         prefix := SubStr(text, 1, 4096)  ; 4KB default, overridden by caller
-        ts := QPC.Now()
+        ts := SQLiteTest._NextTimestamp()
         stmt := 0
+        isDup := false
+        msg := ""
         SQLiteTest.Exec("BEGIN IMMEDIATE")
         try {
             ib := SQLiteTest._U8("INSERT INTO items (fingerprint, text_content, prefix, format, size, timestamp, path) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -227,10 +231,23 @@ class SQLiteTest {
                 SQLiteTest._Bind(stmt, 6, ts)
                 SQLiteTest._Bind(stmt, 7, path)
                 rc := DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt)
+                isDup := (rc != 101) && SQLiteTest._IsFingerprintUniqueViolation()
+                if (rc != 101 && !isDup)
+                    msg := StrGet(DllCall("sqlite3.dll\sqlite3_errmsg", "Ptr", SQLiteTest.db, "Ptr"), "UTF-8")
                 DllCall("sqlite3.dll\sqlite3_finalize", "Ptr", stmt)
+            } else {
+                msg := StrGet(DllCall("sqlite3.dll\sqlite3_errmsg", "Ptr", SQLiteTest.db, "Ptr"), "UTF-8")
             }
-            SQLiteTest.Exec("COMMIT")
-            return rc = 101  ; SQLITE_DONE
+            if rc = 101 {
+                SQLiteTest.Exec("COMMIT")
+                return true  ; new row stored
+            }
+            if isDup {
+                SQLiteTest._RefreshDuplicate(fingerprint, ts)
+                SQLiteTest.Exec("COMMIT")
+                return false  ; D28 duplicate: same row, bytes kept, timestamp refreshed
+            }
+            throw Error("insert failed (" rc "): " msg)
         } catch as e {
             SQLiteTest.Exec("ROLLBACK")
             throw e
@@ -239,7 +256,7 @@ class SQLiteTest {
 
     static InsertTextWithStmt(stmt, fingerprint, text, format, size, path := "") {
         prefix := SubStr(text, 1, 4096)
-        ts := QPC.Now()
+        ts := SQLiteTest._NextTimestamp()
         SQLiteTest._Bind(stmt, 1, fingerprint)
         SQLiteTest._Bind(stmt, 2, text)
         SQLiteTest._Bind(stmt, 3, prefix)
@@ -248,8 +265,62 @@ class SQLiteTest {
         SQLiteTest._Bind(stmt, 6, ts)
         SQLiteTest._Bind(stmt, 7, path)
         rc := DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt)
+        isDup := (rc != 101) && SQLiteTest._IsFingerprintUniqueViolation()
+        msg := ""
+        if (rc != 101 && !isDup)
+            msg := StrGet(DllCall("sqlite3.dll\sqlite3_errmsg", "Ptr", SQLiteTest.db, "Ptr"), "UTF-8")
         DllCall("sqlite3.dll\sqlite3_reset", "Ptr", stmt)
-        return rc = 101
+        if rc = 101
+            return true  ; new row stored
+        if isDup {
+            SQLiteTest._RefreshDuplicate(fingerprint, ts)
+            return false  ; D28 duplicate: same row, bytes kept, timestamp refreshed
+        }
+        throw Error("insert failed (" rc "): " msg)
+    }
+
+    ; A duplicate is recognised only by a UNIQUE violation on items.fingerprint.
+    ; Any other failed step is a real database error and is reported, never
+    ; treated as a duplicate. 19 is SQLITE_CONSTRAINT.
+    static _IsFingerprintUniqueViolation() {
+        if (DllCall("sqlite3.dll\sqlite3_errcode", "Ptr", SQLiteTest.db, "Int") != 19)
+            return false
+        msg := StrGet(DllCall("sqlite3.dll\sqlite3_errmsg", "Ptr", SQLiteTest.db, "Ptr"), "UTF-8")
+        return InStr(msg, "UNIQUE constraint failed: items.fingerprint") > 0
+    }
+
+    ; D28 duplicate: keep the row and its stored bytes; update timestamp so the
+    ; item sorts to the top. D28 also refreshes source-app, but the schema has
+    ; no such column; adding one is a separate, schema-changing task.
+    static _RefreshDuplicate(fingerprint, ts) {
+        SQLiteTest.Query("UPDATE items SET timestamp = ? WHERE fingerprint = ?", ts, fingerprint)
+        changed := DllCall("sqlite3.dll\sqlite3_changes", "Ptr", SQLiteTest.db, "Int")
+        if (changed != 1)
+            throw Error("duplicate refresh changed " changed " rows for fingerprint")
+    }
+
+    ; Stored timestamps are wall-clock microseconds since the Unix epoch, not
+    ; QPC: QPC restarts near zero at every boot, so history ordered by it would
+    ; break across a reboot. The per-process guard, seeded once from the stored
+    ; maximum, also keeps timestamps strictly increasing when the clock steps
+    ; backwards or two writes land in the same microsecond.
+    static _NextTimestamp() {
+        t := SQLiteTest._WallClockUs()
+        if (SQLiteTest.lastTs = 0) {
+            rows := SQLiteTest.Query("SELECT MAX(timestamp) AS m FROM items")
+            if (rows.Length && rows[1]["m"] != "")
+                SQLiteTest.lastTs := rows[1]["m"]
+        }
+        if (t <= SQLiteTest.lastTs)
+            t := SQLiteTest.lastTs + 1
+        SQLiteTest.lastTs := t
+        return t
+    }
+
+    static _WallClockUs() {
+        ft := Buffer(8, 0)
+        DllCall("kernel32.dll\GetSystemTimePreciseAsFileTime", "Ptr", ft)
+        return (NumGet(ft, 0, "Int64") // 10) - 11644473600000000
     }
 
     static PrepareInsert() {
