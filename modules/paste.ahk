@@ -209,7 +209,7 @@ class Paste {
     ; ------------------------------------------------------------
     static InitQPC() {
         global _pasteQpcFreq, _pasteQpcBuf
-        if (_pasteQpcFreq)
+        if (IsSet(_pasteQpcFreq) && _pasteQpcFreq)
             return
         fbuf := Buffer(8, 0)
         DllCall("kernel32\QueryPerformanceFrequency", "Ptr", fbuf.Ptr)
