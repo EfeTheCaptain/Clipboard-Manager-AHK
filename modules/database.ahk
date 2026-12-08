@@ -104,7 +104,8 @@ class SQLiteTest {
         for i, param in params
             SQLiteTest._Bind(stmt, i, param)
         rows := []
-        while DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt) = 100 {
+        rc := 0
+        while (rc := DllCall("sqlite3.dll\sqlite3_step", "Ptr", stmt)) = 100 {
             row := Map()
             cols := DllCall("sqlite3.dll\sqlite3_column_count", "Ptr", stmt, "Int")
             Loop cols {
@@ -129,6 +130,11 @@ class SQLiteTest {
                 row[name] := val
             }
             rows.Push(row)
+        }
+        if (rc != 101) {
+            msg := StrGet(DllCall("sqlite3.dll\sqlite3_errmsg", "Ptr", SQLiteTest.db, "Ptr"), "UTF-8")
+            DllCall("sqlite3.dll\sqlite3_reset", "Ptr", stmt)
+            throw Error("query failed (" rc "): " msg)
         }
         DllCall("sqlite3.dll\sqlite3_reset", "Ptr", stmt)
         return rows
@@ -261,8 +267,27 @@ class SQLiteTest {
         return rows.Length > 0
     }
 
+    static SanitizeFTS5(query) {
+        q := Trim(RegExReplace(query, "\s+", " "))
+        if (q = "")
+            return ""
+        dq := Chr(34)
+        out := ""
+        for tok in StrSplit(q, " ") {
+            esc := StrReplace(tok, dq, dq . dq)
+            out .= (out = "" ? "" : " ") . dq . esc . dq
+        }
+        return out
+    }
+
     static FTSSearch(query) {
-        return SQLiteTest.Query("SELECT rowid FROM items_fts WHERE text_content MATCH ? LIMIT 100", query)
+        if (Trim(query) = "")
+            return []
+        try {
+            return SQLiteTest.Query("SELECT rowid FROM items_fts WHERE text_content MATCH ? LIMIT 100", query)
+        } catch {
+            return SQLiteTest.Query("SELECT rowid FROM items_fts WHERE text_content MATCH ? LIMIT 100", SQLiteTest.SanitizeFTS5(query))
+        }
     }
 
     static LikeScan(query) {
