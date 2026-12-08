@@ -84,8 +84,15 @@ class Capture {
     ; Row for the clipboard-open-failure path. Kept as its own method so the
     ; exact CSV line can be exercised without opening the clipboard at all.
     ; Array.Join does not exist in AutoHotkey v2 (F40/F41); JoinLines does.
+    ;
+    ; The 11 columns here are the ones Log.Write follows with its prepended
+    ; run_id, so the finished line matches the 12-column header:
+    ;   qpc_us, seq_num, owner_proc, owner_class, fg_proc, fg_title,
+    ;   focus_proc, formats, read_time_us, retries, flags
+    ; The failed open read nothing, so every data column stays empty and the
+    ; reason lives in flags (for example open_failed_after_3s).
     static OpenFailureRow(job, seq, retries, flags) {
-        return job.qpc . "," . seq . ",,,,open_failed,," . retries . "," . JoinLines(flags, "|")
+        return JoinLines([job.qpc, seq, "", "", "", "", "", "", "", retries, JoinLines(flags, "|")], ",")
     }
 
     ; Worker: does the real capture work
