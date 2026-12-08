@@ -81,6 +81,13 @@ class Capture {
             Capture.workerTimer := SetTimer(Capture._Worker, 0)
     }
 
+    ; Row for the clipboard-open-failure path. Kept as its own method so the
+    ; exact CSV line can be exercised without opening the clipboard at all.
+    ; Array.Join does not exist in AutoHotkey v2 (F40/F41); JoinLines does.
+    static OpenFailureRow(job, seq, retries, flags) {
+        return job.qpc . "," . seq . ",,,,open_failed,," . retries . "," . JoinLines(flags, "|")
+    }
+
     ; Worker: does the real capture work
     static _Worker() {
         Critical Off
@@ -127,7 +134,7 @@ class Capture {
 
         if !opened {
             flags.Push("open_failed_after_3s")
-            Log.Write(job.qpc "," seq ",,,,open_failed,," retries "," flags.Join("|"), true)
+            Log.Write(Capture.OpenFailureRow(job, seq, retries, flags), true)
             return
         }
 
@@ -278,10 +285,10 @@ class Capture {
             ownerProc "|" ownerClass ","
             fgProc "|" fgTitle ","
             focusProc ","
-            formatDetails.Join(";") ","
+            JoinLines(formatDetails, ";") ","
             readTimeUs ","
             retries ","
-            flags.Join("|")
+            JoinLines(flags, "|")
         
         Log.Write(row, true)
 
