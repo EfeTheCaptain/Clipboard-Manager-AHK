@@ -1,6 +1,10 @@
 ; stage0_lib/capture.ahk
 ; Clipboard capture logic: handler (Critical) + worker
-; Dependencies: utils.ahk (QPC, Log, RingBuffer, ClipFmt, ProcInfo)
+; Dependencies: utils.ahk (QPC, Log, RingBuffer, ClipFmt, ProcInfo),
+;               hash.ahk (Hash.Fingerprint), database.ahk (SQLiteTest)
+;
+; Loading this file starts nothing: the only OnClipboardChange() call is inside
+; Init(), which callers invoke explicitly.
 
 class Capture {
     static handlerActive := false
@@ -18,6 +22,26 @@ class Capture {
         OnClipboardChange(Capture._OnChange)
         Capture.workerTimer := SetTimer(Capture._Worker, 0)  ; run once, re-arm from worker
         Capture._Worker()  ; prime it
+    }
+
+    ; Store one already-obtained text value: fingerprint it, insert it, and let a
+    ; repeated fingerprint refresh the existing row (D28) instead of adding one.
+    ; Empty text is skipped. The caller supplies the text; this method never
+    ; touches the clipboard, so it is usable with a disposable database and
+    ; synthetic input before real capture is wired to it.
+    ; Returns {status, fp, id, ts} where status is inserted/refreshed/skipped_empty.
+    static IntakeText(text) {
+        if (text = "")
+            return {status: "skipped_empty", fp: "", id: 0, ts: 0}
+        fp := Hash.Fingerprint(text)
+        isNew := SQLiteTest.InsertText(fp, text, "text", StrLen(text), "")
+        rows := SQLiteTest.Query("SELECT id, timestamp FROM items WHERE fingerprint = ?", fp)
+        return {
+            status: isNew ? "inserted" : "refreshed",
+            fp: fp,
+            id: rows.Length ? rows[1]["id"] : 0,
+            ts: rows.Length ? rows[1]["timestamp"] : 0
+        }
     }
 
     ; Clipboard change handler - MUST be tiny (< 2 ms)
