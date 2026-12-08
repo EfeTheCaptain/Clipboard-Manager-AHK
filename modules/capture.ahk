@@ -44,6 +44,23 @@ class Capture {
         }
     }
 
+    ; Store text that _Worker has just read. Never throws: the worker runs from
+    ; a timer, so a storage failure must become one log flag instead of a modal
+    ; error that stops capture. The returned token is a fixed status string; it
+    ; never contains clipboard text or credentials.
+    static StoreCapturedText(text) {
+        if (text = "")
+            return "capture_skipped_empty"
+        if !SQLiteTest.db
+            return "capture_skipped_no_db"
+        try {
+            r := Capture.IntakeText(text)
+            return "capture_stored_" r.status
+        } catch {
+            return "capture_store_error"
+        }
+    }
+
     ; Clipboard change handler - MUST be tiny (< 2 ms)
     static _OnChange() {
         Critical
@@ -177,6 +194,14 @@ class Capture {
 
         ; Close clipboard
         DllCall("user32.dll\CloseClipboard")
+
+        ; Persist the text only after the clipboard is released: the store uses
+        ; WAL with synchronous=FULL, and holding the clipboard during that I/O
+        ; would stall every other application. StoreCapturedText never throws,
+        ; so a failure becomes one log flag instead of a dialog that halts
+        ; capture. Only this fixed status token is logged, never the text.
+        if (textContent != "")
+            flags.Push(Capture.StoreCapturedText(textContent))
 
         ; Re-check sequence number (catch-up)
         newSeq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
