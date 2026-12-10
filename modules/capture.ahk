@@ -8,7 +8,13 @@
 
 class Capture {
     static handlerActive := false
-    static workerTimer := 0
+    static workerFn := 0         ; timer callback object, kept so it can be deleted
+    static armDelayMs := -1      ; one-shot delay; tests lengthen it to time a cancel
+    static workerPending := false  ; a one-shot worker timer is armed
+    static workerRunning := false  ; a worker is actively draining the queue
+    static workerRuns := 0         ; diagnostic count of actual worker starts
+    static timerArmFailures := 0   ; diagnostic count of failed SetTimer calls
+    static shuttingDown := false
     static lastSeq := 0
     static handlerInvocations := 0
     static sequenceBumps := 0
@@ -16,12 +22,15 @@ class Capture {
     static currentCopy := Map()  ; tracks current copy being processed
     static copyCount := 0
 
-    ; Initialize: register clipboard listener, start worker timer
+    ; Initialize: register the clipboard listener. A worker is armed only when
+    ; the first job is enqueued; loading/initializing alone reads no clipboard.
     static Init(runId) {
         Log.Open(runId)
+        ; AHK v2 SetTimer rejects an unbound static method reference; keep a
+        ; bound object so ArmWorker and Shutdown can both use it.
+        Capture.workerFn := ObjBindMethod(Capture, "_Worker")
+        Capture.shuttingDown := false
         OnClipboardChange(Capture._OnChange)
-        Capture.workerTimer := SetTimer(Capture._Worker, 0)  ; run once, re-arm from worker
-        Capture._Worker()  ; prime it
     }
 
     ; Store one already-obtained text value: fingerprint it, insert it, and let a
@@ -61,6 +70,134 @@ class Capture {
         }
     }
 
+    ; Queue one clipboard job. Only the queue push and the pending-state
+    ; decision are Critical; the worker's clipboard read and database write run
+    ; outside any Critical section. A job arriving after Shutdown is refused:
+    ; its run's log and database are gone, so accepting it would only strand it.
+    static Enqueue(job) {
+        prev := Critical()
+        try {
+            if (Capture.shuttingDown)
+                return
+            RingBuffer.Push(job)
+            Capture._ArmLocked(job)
+        } finally {
+            Critical(prev)
+        }
+    }
+
+    ; Pop one job from the shared queue. RingBuffer.Pop() updates `tail`, the
+    ; backing array and `filled` across several statements, so a timer callback
+    ; interrupting it could otherwise observe or produce a half-updated queue.
+    ; Only that pop is Critical; the returned job is processed outside the lock.
+    ; Returns "" when the queue is empty, like RingBuffer.Pop() itself.
+    static _PopJob() {
+        prev := Critical()
+        try {
+            return RingBuffer.Pop()
+        } finally {
+            Critical(prev)
+        }
+    }
+
+    ; Arm the one-shot worker timer unless one is already pending or a worker is
+    ; already running. AutoHotkey v2 uses the absolute value as the delay and
+    ; only a NEGATIVE period means "run once"; a period of 0 deletes the timer.
+    ; SetTimer returns no useful value in v2, so pending is tracked explicitly.
+    ; pending is set only after SetTimer returns: if the call throws, no timer
+    ; exists, and leaving pending true would stop every later arm and strand the
+    ; queue. Caller must hold the state lock (Critical).
+    static _ArmLocked(job := "") {
+        if (Capture.shuttingDown || Capture.workerRunning || Capture.workerPending)
+            return
+        try {
+            SetTimer(Capture.workerFn, Capture.armDelayMs)
+            Capture.workerPending := true
+        } catch {
+            ; Fixed diagnostic only: never the exception message.
+            Capture.workerPending := false
+            Capture.timerArmFailures++
+            if IsObject(job)
+                try Log.Write(Capture.TimerArmFailureRow(job), true)
+        }
+    }
+
+    ; Row for a job that could not even arm a worker timer. Same 11 columns that
+    ; Log.Write follows with its prepended run_id; the reason is in flags.
+    static TimerArmFailureRow(job) {
+        return JoinLines([job.qpc, job.seq, "", "", "", "", "", "", "", 0, "timer_arm_failed"], ",")
+    }
+
+    static ArmWorker() {
+        prev := Critical()
+        try {
+            Capture._ArmLocked()
+        } finally {
+            Critical(prev)
+        }
+    }
+
+    ; Timer entry point. Pending and running are separate: pending means a timer
+    ; is armed, running means a worker is actually processing. A callback can
+    ; therefore enqueue during processing without starting a second worker.
+    static _Worker() {
+        Capture.RunWorker(Capture.ProcessJob)
+    }
+
+    ; Process every queued job. Only the two state transitions are Critical;
+    ; processFn (the clipboard read and DB write in production) is not. The
+    ; final Critical block re-checks the queue under the lock, so an enqueue
+    ; arriving during processing cannot be stranded. Any thrown job is logged
+    ; and the remaining jobs still run. `processFn` is the test seam.
+    static RunWorker(processFn) {
+        prev := Critical()
+        try {
+            Capture.workerPending := false  ; this one-shot has fired
+            if (Capture.shuttingDown || Capture.workerRunning)
+                return
+            Capture.workerRunning := true
+            Capture.workerRuns++
+        } finally {
+            Critical(prev)
+        }
+
+        try {
+            loop {
+                ; Shutdown drops queued jobs and closes the log/database. Do not
+                ; start another job after that: nothing is left to write it to.
+                if Capture.shuttingDown
+                    break
+                job := Capture._PopJob()
+                if !job
+                    break
+                try {
+                    processFn(job)
+                } catch {
+                    ; ProcessJob closes the clipboard in its own finally block.
+                    ; A fixed token only: never the text or exception message.
+                    ; Log.Write is a no-op once the log is closed by Shutdown.
+                    try Log.Write(Capture.WorkerErrorRow(job), true)
+                }
+            }
+        } finally {
+            prev := Critical()
+            try {
+                Capture.workerRunning := false
+                Capture.workerPending := false
+                if (!Capture.shuttingDown && RingBuffer.Count() > 0)
+                    Capture._ArmLocked()
+            } finally {
+                Critical(prev)
+            }
+        }
+    }
+
+    ; Row for a job that threw while being processed. Same 11 columns that
+    ; Log.Write follows with its prepended run_id.
+    static WorkerErrorRow(job) {
+        return JoinLines([job.qpc, job.seq, "", "", "", "", "", "", "", 0, "worker_error"], ",")
+    }
+
     ; Clipboard change handler - MUST be tiny (< 2 ms)
     static _OnChange() {
         Critical
@@ -73,12 +210,8 @@ class Capture {
             Capture.sequenceBumps++
         Capture.lastSeq := seq
         
-        ; Enqueue job
-        RingBuffer.Push({qpc: qpc, seq: seq})
-        
-        ; Re-arm worker if not running
-        if !Capture.workerTimer
-            Capture.workerTimer := SetTimer(Capture._Worker, 0)
+        ; Queue the job and ensure exactly one worker timer is pending
+        Capture.Enqueue({qpc: qpc, seq: seq})
     }
 
     ; Row for the clipboard-open-failure path. Kept as its own method so the
@@ -95,21 +228,8 @@ class Capture {
         return JoinLines([job.qpc, seq, "", "", "", "", "", "", "", retries, JoinLines(flags, "|")], ",")
     }
 
-    ; Worker: does the real capture work
-    static _Worker() {
-        Critical Off
-        job := RingBuffer.Pop()
-        if !job {
-            Capture.workerTimer := 0
-            return
-        }
-        
-        ; Re-arm for next item
-        if RingBuffer.Count() > 0
-            Capture.workerTimer := SetTimer(Capture._Worker, 0)
-        else
-            Capture.workerTimer := 0
-
+    ; Process one queued job: read the clipboard and hand its text to storage.
+    static ProcessJob(job) {
         startQpc := QPC.Now()
         seq := job.seq
         retries := 0
@@ -145,6 +265,10 @@ class Capture {
             return
         }
 
+        ; From here on the clipboard is owned by this job. The finally block
+        ; closes it on success and on any error; the failed-open branch above
+        ; deliberately does not close a clipboard it never opened.
+        try {
         ; Enumerate formats
         formats := ClipFmt.Enum()
         formatStrs := []
@@ -206,8 +330,12 @@ class Capture {
             }
         }
 
-        ; Close clipboard
-        DllCall("user32.dll\CloseClipboard")
+        ; Release the clipboard before any database write. Clearing `opened`
+        ; keeps the outer finally from closing it twice.
+        if (opened) {
+            DllCall("user32.dll\CloseClipboard")
+            opened := false
+        }
 
         ; Persist the text only after the clipboard is released: the store uses
         ; WAL with synchronous=FULL, and holding the clipboard during that I/O
@@ -304,8 +432,12 @@ class Capture {
         Capture.sequenceBumps := 0
         Capture.onChangeCount := 0
         Capture.copyCount++
-
-        ; If more items in queue, worker will be re-armed
+        } finally {
+            ; Only close what this job actually opened. By this point a normal
+            ; path has already set opened := false; an error path may not have.
+            if (opened)
+                DllCall("user32.dll\CloseClipboard")
+        }
     }
 
     ; Get stats for T1 reporting
@@ -317,9 +449,28 @@ class Capture {
     }
 
     static Shutdown() {
-        if Capture.workerTimer
-            SetTimer(Capture.workerTimer, 0)
-        OnClipboardChange(Capture._OnChange, 0)  ; unregister
+        ; Unregister first: no new clipboard event may enqueue during or after
+        ; the teardown below.
+        OnClipboardChange(Capture._OnChange, 0)
+        prev := Critical()
+        try {
+            Capture.shuttingDown := true
+            if Capture.workerFn {
+                try SetTimer(Capture.workerFn, 0)  ; cancel a pending one-shot
+            }
+            Capture.workerPending := false
+            ; Queued jobs belong to the run that is ending: its log and database
+            ; are about to close, so leaving them would only strand work. Dropping
+            ; them under the state lock is safe because every enqueue path now
+            ; checks shuttingDown and returns.
+            while (RingBuffer.Pop()) {
+            }
+            ; Do not clear `running` out from under a live worker: its finally
+            ; block clears it and, with shuttingDown set, arms nothing.
+        } finally {
+            Critical(prev)
+        }
+        ; File I/O is not queue state; keep it outside the lock.
         Log.Close()
     }
 }
