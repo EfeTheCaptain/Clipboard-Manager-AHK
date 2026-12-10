@@ -199,7 +199,10 @@ class Capture {
     }
 
     ; Clipboard change handler - MUST be tiny (< 2 ms)
-    static _OnChange() {
+    ; OnClipboardChange calls this with one argument (the data type). A
+    ; zero-parameter signature raises "Too many parameters passed to function."
+    ; at the first real change, so the documented asterisk form is required.
+    static _OnChange(*) {
         Critical
         Capture.handlerInvocations++
         qpc := QPC.Now()
