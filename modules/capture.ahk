@@ -384,7 +384,7 @@ class Capture {
 
         focusHwnd := 0, focusProc := ""
         guiInfo := Buffer(48)
-        NumPut(48, guiInfo, 0, "UInt")  ; cbSize
+        NumPut("UInt", 48, guiInfo.Ptr, 0)  ; cbSize
         if DllCall("user32.dll\GetGUIThreadInfo", "UInt", 0, "Ptr", guiInfo.Ptr) {
             focusHwnd := NumGet(guiInfo, 40, "Ptr")  ; hwndFocus
             if focusHwnd {
@@ -419,16 +419,9 @@ class Capture {
         if Capture.sequenceBumps > 0
             flags.Push("seq_bumps:" Capture.sequenceBumps)
 
-        ; Log row
-        row := job.qpc ","
-            seq ","
-            ownerProc "|" ownerClass ","
-            fgProc "|" fgTitle ","
-            focusProc ","
-            JoinLines(formatDetails, ";") ","
-            readTimeUs ","
-            retries ","
-            JoinLines(flags, "|")
+        ; Log row. Explicit concatenation: AHK v2 parses a variable followed by
+        ; a quoted string on the next continued line as a call, not as concat.
+        row := job.qpc . "," . seq . "," . ownerProc . "," . ownerClass . "," . fgProc . "," . fgTitle . "," . focusProc . "," . JoinLines(formatDetails, ";") . "," . readTimeUs . "," . retries . "," . JoinLines(flags, "|")
         
         Log.Write(row, true)
 
