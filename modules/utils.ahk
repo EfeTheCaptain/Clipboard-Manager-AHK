@@ -48,10 +48,12 @@ class Log {
         if !Log.file
             return
         row := Log.runId "," row
+        Log.buffer.Push(row)
+        ; Flush after appending: flushing first leaves the current row buffered
+        ; until the next write or Close, so live listeners see a stale log.
         if flushNow || Log.buffer.Length >= Log.flushEvery {
             Log._Flush()
         }
-        Log.buffer.Push(row)
     }
 
     static _Flush() {
