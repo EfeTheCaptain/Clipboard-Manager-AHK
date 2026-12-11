@@ -141,7 +141,9 @@ class Capture {
     ; is armed, running means a worker is actually processing. A callback can
     ; therefore enqueue during processing without starting a second worker.
     static _Worker() {
-        Capture.RunWorker(Capture.ProcessJob)
+        ; An unbound static method ref is not callable as processFn here; bind
+        ; it exactly as the timer callback is bound in Init().
+        Capture.RunWorker(ObjBindMethod(Capture, "ProcessJob"))
     }
 
     ; Process every queued job. Only the two state transitions are Critical;
