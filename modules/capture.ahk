@@ -205,7 +205,9 @@ class Capture {
     static _OnChange(*) {
         Critical
         Capture.handlerInvocations++
-        qpc := QPC.Now()
+        ; AHK names are case-insensitive: a local named `qpc` would shadow the
+        ; global QPC class on the right-hand side of this assignment.
+        qpcUs := QPC.Now()
         seq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
         
         ; Count sequence bumps per copy (for T1 reporting)
@@ -214,7 +216,7 @@ class Capture {
         Capture.lastSeq := seq
         
         ; Queue the job and ensure exactly one worker timer is pending
-        Capture.Enqueue({qpc: qpc, seq: seq})
+        Capture.Enqueue({qpc: qpcUs, seq: seq})
     }
 
     ; Row for the clipboard-open-failure path. Kept as its own method so the
