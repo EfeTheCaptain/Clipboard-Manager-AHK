@@ -38,6 +38,32 @@ class Paste {
     static focusTimeoutMs := 150
     static verifyTimeoutMs := 1000
 
+    ; Reading the target back is a CAPABILITY that is OFF by default.
+    ; No class is read unless the caller passes an explicit allowlist, and even
+    ; Scintilla controls are absent from the default list. This deliberately
+    ; refuses to scrape arbitrary user-application content (cancel/copy of a
+    ; document, a browser, an editor) until general verification behavior is
+    ; agreed separately. The only intended opt-in so far is a known disposable
+    ; synthetic test target, e.g. Paste.VerifyPaste(hwnd, tok, ms, ["Edit"]).
+    static readableClassPrefixes := []
+    ; Per-message budget for a single WM_GETTEXTLENGTH / WM_GETTEXT. A hung
+    ; control yields an "unreadable" result instead of blocking the caller.
+    ; This is also capped by the remaining OVERALL verification deadline.
+    static readTimeoutMs := 1000
+    ; VERIFICATION-ONLY allocation bound (in UTF-16 chars). It exists so a
+    ; corrupt/lying GetTextLength cannot trigger a runaway allocation during
+    ; read-back. It does NOT cap what can be stored or pasted: storage and the
+    ; clipboard path never consult it.
+    ;
+    ; Measured working-set rise during a read is ~2 bytes/char (the WM_GETTEXT
+    ; UTF-16 buffer); it can reach ~4 bytes/char as an upper bound when the
+    ; resulting AHK string copy is alive at the same instant. 1,000,000 chars
+    ; therefore costs roughly 2-4 MB peak working set, a deliberately small
+    ; verification budget. (Memory figures are estimates from a synthetic probe,
+    ; not a continuous sampler.) Raise per process only if a genuinely large
+    ; item must be confirmed and the memory target allows it.
+    static maxVerifyChars := 1000000
+
     ; ------------------------------------------------------------
     ; Integrity level, as the RID of the process mandatory label
     ; _IntegrityRid(hToken) queries the mandatory-label RID of an
@@ -152,55 +178,189 @@ class Paste {
     ; ------------------------------------------------------------
     ; Reading the target back
     ; ------------------------------------------------------------
-    ; The editor is a child of the frame with class "Scintilla"
-    ; (ClassNN "Scintilla1"). ControlGetText sends WM_GETTEXT with no timeout
-    ; and blocked the harness for over three minutes. The replacement uses
-    ; SendMessageTimeoutW with a hard 200 ms budget.
-    static EditorHwnd(frameHwnd) {
-        return ControlGetHwnd("Scintilla1", "ahk_id " frameHwnd)
+    ; Reading is a CAPABILITY that is OFF by default. No class is read unless
+    ; the caller supplies an explicit allowlist, and even Scintilla is absent
+    ; from the default (empty) list. This refuses to scrape arbitrary
+    ; user-application content until general verification behavior is agreed
+    ; separately. The only intended opt-in is a known disposable synthetic test
+    ; target, e.g. Paste.VerifyPaste(hwnd, tok, ms, ["Edit"]).
+    ;
+    ; All reads use SendMessageTimeoutW with a hard per-message budget, and the
+    ; caller may pass an absolute deadline (a Paste.Now() microsecond instant)
+    ; that clamps every message to the time actually remaining. That gives a
+    ; true OVERALL deadline, not just a per-message timeout.
+    ;
+    ; Returns the first child matching a prefix (prefixes tried in order), or 0
+    ; when nothing matches. NEVER throws on an unsupported/unreadable target.
+    static _FindChildByPrefix(frameHwnd, prefix) {
+        child := 0
+        while true {
+            child := DllCall("user32\FindWindowExW", "Ptr", frameHwnd, "Ptr", child,
+                "Ptr", 0, "Ptr", 0, "Ptr")
+            if !child
+                return 0
+            cls := ""
+            try cls := WinGetClass("ahk_id " child)
+            if (cls != "" && SubStr(cls, 1, StrLen(prefix)) = prefix)
+                return child
+        }
     }
 
-    static ReadEditorText(editorHwnd) {
-        if (editorHwnd = 0)
-            return ""
-        buf := Buffer(8192, 0)
-        res := 0
-        ok := DllCall("user32\SendMessageTimeoutW", "Ptr", editorHwnd, "UInt", 0x000D,
-            "UPtr", 4096, "Ptr", buf.Ptr, "UInt", 0x0002, "UInt", 200, "UPtr*", &res, "Ptr")
+    static EditorHwnd(frameHwnd, classPrefixes := "") {
+        if !frameHwnd
+            return 0
+        prefixes := IsObject(classPrefixes) ? classPrefixes : Paste.readableClassPrefixes
+        for p in prefixes {
+            h := Paste._FindChildByPrefix(frameHwnd, p)
+            if h
+                return h
+        }
+        return 0
+    }
+
+    ; Structured read: {ok, text, reason, chars}. Never throws.
+    ;
+    ; GATED: this is the ONLY function that reads a control, and it refuses to
+    ; read unless the control's own window class matches a prefix in the
+    ; allowlist (classPrefixes, or the module default - empty by default). A
+    ; direct TryReadEditorText/ReadEditorText call therefore cannot read an
+    ; arbitrary application's control even if its hwnd is known: an explicit
+    ; class opt-in is required, and its presence is NOT proof the target is
+    ; trusted - it only proves the caller chose to read that class.
+    ;
+    ; deadlineUs (optional) is an absolute Paste.Now() microsecond instant; when
+    ; given, the per-message timeout is min(readTimeoutMs, time remaining), so a
+    ; read cannot outlive the caller's overall deadline. A reported length above
+    ; maxVerifyChars is refused as an allocation safeguard (verification only;
+    ; never consulted by storage or paste). Everything at or below it is read in
+    ; full - there is no 4095 truncation.
+    static TryReadEditorText(editorHwnd, deadlineUs := 0, classPrefixes := "") {
+        if !editorHwnd
+            return {ok: false, text: "", reason: "no_editor", chars: 0}
+        prefixes := IsObject(classPrefixes) ? classPrefixes : Paste.readableClassPrefixes
+        if !Paste._ClassAllowed(editorHwnd, prefixes)
+            return {ok: false, text: "", reason: "class_not_allowed", chars: 0}
+        perMsg := Paste._MsgBudgetMs(deadlineUs)
+        if (perMsg <= 0)
+            return {ok: false, text: "", reason: "deadline_exceeded", chars: 0}
+        lenRes := 0
+        ok := DllCall("user32\SendMessageTimeoutW", "Ptr", editorHwnd, "UInt", 0x000E,
+            "UPtr", 0, "Ptr", 0, "UInt", 0x0002, "UInt", perMsg, "UPtr*", &lenRes, "Ptr")
         if !ok
-            return ""
-        return StrGet(buf, "UTF-16")
+            return {ok: false, text: "", reason: "length_timeout", chars: 0}
+        n := lenRes
+        if (n <= 0)
+            return {ok: true, text: "", reason: "empty", chars: 0}
+        if (n > Paste.maxVerifyChars)
+            return {ok: false, text: "", reason: "length_exceeds_guard", chars: n}
+        perMsg := Paste._MsgBudgetMs(deadlineUs)
+        if (perMsg <= 0)
+            return {ok: false, text: "", reason: "deadline_exceeded", chars: n}
+        buf := Buffer((n + 2) * 2, 0)
+        gotRes := 0
+        ok := DllCall("user32\SendMessageTimeoutW", "Ptr", editorHwnd, "UInt", 0x000D,
+            "UPtr", n + 1, "Ptr", buf.Ptr, "UInt", 0x0002, "UInt", perMsg, "UPtr*", &gotRes, "Ptr")
+        if !ok
+            return {ok: false, text: "", reason: "read_timeout", chars: n}
+        txt := StrGet(buf, "UTF-16")
+        return {ok: true, text: txt, reason: "ok", chars: StrLen(txt)}
+    }
+
+    ; Per-message budget = min(readTimeoutMs, ms remaining until deadlineUs).
+    ; deadlineUs 0 means "no overall deadline": just readTimeoutMs.
+    ; If the deadline has already been reached, return 0 so the caller can
+    ; refuse to send any message at all (a true overall deadline).
+    static _MsgBudgetMs(deadlineUs) {
+        if (deadlineUs > 0) {
+            remainingMs := (deadlineUs - Paste.Now()) // 1000
+            if (remainingMs < 1)
+                return 0
+            return (remainingMs < Paste.readTimeoutMs) ? remainingMs : Paste.readTimeoutMs
+        }
+        return Paste.readTimeoutMs
+    }
+
+    ; True only when hwnd's own window class begins with a prefix in the list.
+    ; Empty list => never allowed. This is the gate the reader enforces, so a
+    ; direct read of an arbitrary control is refused regardless of hwnd.
+    static _ClassAllowed(hwnd, prefixes) {
+        if !IsObject(prefixes) || prefixes.Length = 0
+            return false
+        cls := ""
+        try cls := WinGetClass("ahk_id " hwnd)
+        if (cls = "")
+            return false
+        for p in prefixes
+            if (p != "" && SubStr(cls, 1, StrLen(p)) = p)
+                return true
+        return false
+    }
+
+    ; Backwards-compatible string reader. Returns "" when unreadable.
+    static ReadEditorText(editorHwnd, deadlineUs := 0, classPrefixes := "") {
+        r := Paste.TryReadEditorText(editorHwnd, deadlineUs, classPrefixes)
+        return r.ok ? r.text : ""
     }
 
     ; Empties the document through WM_SETTEXT, so each paste starts from a
     ; known state and a match cannot come from text left earlier.
-    static ClearTarget(frameHwnd) {
-        editor := Paste.EditorHwnd(frameHwnd)
+    ; Caller-initiated only: never called automatically after a paste, so a
+    ; user's target is never cleared behind their back. No-throw on unsupported.
+    static ClearTarget(frameHwnd, classPrefixes := "") {
+        editor := Paste.EditorHwnd(frameHwnd, classPrefixes)
         if (editor = 0)
             return false
         empty := Buffer(2, 0)
         res := 0
-        DllCall("user32\SendMessageTimeoutW", "Ptr", editor, "UInt", 0x000C,
+        ok := DllCall("user32\SendMessageTimeoutW", "Ptr", editor, "UInt", 0x000C,
             "UPtr", 0, "Ptr", empty.Ptr, "UInt", 0x0002, "UInt", 500, "UPtr*", &res, "Ptr")
-        return true
+        return ok ? true : false
     }
 
-    ; Polls the document until it equals the token, or the timeout expires.
-    ; Returns {verified: boolean, ticks: int, gotLength: int} with ticks in
-    ; microseconds.
-    static VerifyPaste(frameHwnd, tok, timeoutMs) {
-        editor := Paste.EditorHwnd(frameHwnd)
+    ; Polls the document until it equals the token, or the OVERALL deadline
+    ; expires. Returns {verified, ticks, gotLength, status, reason} with ticks in
+    ; microseconds. status is one of:
+    ;   "verified"            read back and EQUALS the token
+    ;   "unverified"          readable, but no match before the deadline
+    ;   "no_readable_target"  no allowlisted control / class gate refused; NOTHING read
+    ;   "unreadable"          control timed out / length guard tripped
+    ;   "deadline_exceeded"   overall deadline hit with no successful read
+    ; timeoutMs is the whole verification budget: one absolute deadline governs
+    ; both the poll loop and every individual message.
+    ;
+    ; "verified" means ONLY that the readable target's text matched the token at
+    ; the moment of reading. It is NOT independent proof that our keystroke
+    ; produced it: the target could already have contained the same text. So the
+    ; outcome the UI reports is "paste sent, not confirmed" unless a stronger,
+    ; causal confirmation exists.
+    ; "unverified"/"unreadable"/"deadline_exceeded"/"no_readable_target" describe
+    ; a paste the caller may still report as sent; they are never treated as
+    ; "target empty" or as a failed send, and never trigger a retry or a clear.
+    static VerifyPaste(frameHwnd, tok, timeoutMs, classPrefixes := "") {
         t0 := Paste.Now()
         deadline := t0 + timeoutMs * 1000
+        editor := Paste.EditorHwnd(frameHwnd, classPrefixes)
+        if (editor = 0)
+            return {verified: false, ticks: Paste.Now() - t0, gotLength: 0,
+                status: "no_readable_target", reason: "no_readable_control"}
         gotLen := 0
+        lastReason := "no_read_attempted"
+        lastOk := false
         while (Paste.Now() < deadline) {
-            got := Paste.ReadEditorText(editor)
-            gotLen := StrLen(got)
-            if (got = tok)
-                return {verified: true, ticks: Paste.Now() - t0, gotLength: gotLen}
+            r := Paste.TryReadEditorText(editor, deadline, classPrefixes)
+            lastOk := r.ok
+            lastReason := r.reason
+            gotLen := r.chars
+            if (r.ok && r.text = tok)
+                return {verified: true, ticks: Paste.Now() - t0, gotLength: gotLen,
+                    status: "verified", reason: "match"}
+            if (r.reason = "deadline_exceeded" || r.reason = "class_not_allowed" || (!r.ok && (r.reason = "length_timeout" || r.reason = "read_timeout")))
+                break
             Sleep(5)
         }
-        return {verified: false, ticks: Paste.Now() - t0, gotLength: gotLen}
+        status := lastOk ? "unverified" : (lastReason = "deadline_exceeded" ? "deadline_exceeded" : (lastReason = "class_not_allowed" ? "no_readable_target" : "unreadable"))
+        return {verified: false, ticks: Paste.Now() - t0, gotLength: gotLen,
+            status: status, reason: lastReason}
     }
 
     ; ------------------------------------------------------------
