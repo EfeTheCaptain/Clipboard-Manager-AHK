@@ -85,7 +85,7 @@ linkId := Cards.Add("https://example.com/synthetic-link", "link", "chrome.exe", 
 codeId := Cards.Add("alpha {`n    beta;`n}", "code", "code.exe", "snippet.ahk").id
 tableId := Cards.Add("a`tb`nc`td", "table", "excel.exe", "sheet").id
 webId := Cards.Add("<p>web</p>", "web", "chrome.exe", "web page").id
-img := Cards.Add("", "image", "mspaint.exe", "Untitled - Paint", Map("image_path", "C:\synthetic\picker.png", "width", 640, "height", 480))
+img := Cards.Add("", "image", "mspaint.exe", "Untitled - Paint", Map("fp", "picker-img-0001", "image_path", "C:\synthetic\picker.png", "width", 640, "height", 480))
 imgId := img.id
 before := Cards.Counts()
 

@@ -90,6 +90,14 @@ class Cards {
     ; item. The stored bytes are always the original text, never the tidy form.
     ; The caller may pass opts.fp when it already hashed the tidy form.
     static Add(text, kind := "text", sourceApp := "", sourceTitle := "", opts := "") {
+        ; An image has no text, so hashing its text would give every image the
+        ; same fingerprint and collapse them into one card: two different
+        ; screenshots became one row, and an "empty text" card became an image.
+        ; The spec (§3 rule 5) says an image is compared by its picture data, so
+        ; the caller must supply that fingerprint. Refusing is the only safe
+        ; answer: this layer has never seen the bytes and cannot invent them.
+        if (kind = "image" && !(IsObject(opts) && opts is Map && opts.Has("fp")))
+            throw Error("Cards.Add needs opts.fp for an image: pass Hash.FingerprintBytes of the picture")
         fp := MapGet(opts, "fp", Kinds.FingerprintText(text, kind))
         isNew := SQLiteTest.InsertText(fp, text, MapGet(opts, "format", "text"), StrLen(text), MapGet(opts, "path", ""))
         rows := SQLiteTest.Query("SELECT id FROM items WHERE fingerprint = ?", fp)

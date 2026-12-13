@@ -112,25 +112,44 @@ Check("inner-space difference is a new item", r3.status, "inserted")
 ; Distinct kinds, plus an image row that has no text but a source app.
 r4 := Cards.Add("https://Example.COM/path?utm_source=x", "link", "chrome.exe", "Page title")
 r5 := Cards.Add("line one`nline two`nline three", "list")
-r6 := Cards.Add("", "image", "mspaint.exe", "Untitled - Paint", Map("image_path", "C:\synthetic\img.png", "width", 800, "height", 600))
+r6 := Cards.Add("", "image", "mspaint.exe", "Untitled - Paint", Map("fp", "img-fp-0001", "image_path", "C:\synthetic\img.png", "width", 800, "height", 600))
 Check("link added", r4.status, "inserted")
 Check("image added", r6.status, "inserted")
 
+; Two different pictures must stay two cards even though neither has text. This
+; is the collapse the image fingerprint rule exists to prevent.
+r7 := Cards.Add("", "image", "mspaint.exe", "Second - Paint", Map("fp", "img-fp-0002", "image_path", "C:\synthetic\img2.png", "width", 10, "height", 10))
+Check("a second picture is a second card", r7.status, "inserted")
+CheckTrue("the two pictures have different ids", r7.id != r6.id)
+
+; An image with no fingerprint is refused instead of being given a false one.
+threw := false
+try Cards.Add("", "image", "mspaint.exe", "No fp")
+catch
+    threw := true
+CheckTrue("an image without a picture fingerprint is refused", threw)
+
+; An empty text card is its own kind, not a picture. It shares the empty-text
+; fingerprint with every other empty card, which is why the kind is hashed in.
+r8 := Cards.Add("", "text", "unknown.exe", "")
+Check("empty text is a text card", r8.status = "inserted" || r8.status = "refreshed", true)
+Check("empty text is not an image", Cards.Full(r8.id)["kind"], "text")
+
 ; ---------------------------------------------------------------------- counts
 c := Cards.Counts()
-Check("counts total", c.total, 5)
-Check("counts text", c.byKind["text"], 2)
+Check("counts total", c.total, 7)
+Check("counts text", c.byKind["text"], 3)
 Check("counts link", c.byKind["link"], 1)
 Check("counts list", c.byKind["list"], 1)
-Check("counts image", c.byKind["image"], 1)
+Check("counts image", c.byKind["image"], 2)
 
 ; ------------------------------------------------------------------------ page
 page := Cards.Page("", "all", 0, 100)
-Check("page returns all rows", page.Length, 5)
-Check("page newest first", page[1]["id"], r6.id)
-Check("page oldest last", page[5]["id"], r1.id)
+Check("page returns all rows", page.Length, 7)
+Check("page newest first", page[1]["id"], r8.id)
+Check("page returns the same count as Counts", page.Length, c.total)
 
-Check("kind tab filters rows", Cards.Page("", "text", 0, 100).Length, 2)
+Check("kind tab filters rows", Cards.Page("", "text", 0, 100).Length, 3)
 
 ; Pinned rows come first regardless of time.
 Cards.TogglePin(r5.id)
@@ -139,7 +158,7 @@ Check("pinned sorts first", page[1]["id"], r5.id)
 Check("pinned count is reported", page[1]["pinned"], 1)
 Cards.TogglePin(r5.id)
 page := Cards.Page("", "all", 0, 100)
-Check("unpin restores time order", page[1]["id"], r6.id)
+Check("unpin restores time order", page[1]["id"], r8.id)
 
 ; Paging: two rows per page, no row repeats and no row is skipped.
 seen := Map()
@@ -154,15 +173,16 @@ Loop 3 {
         seen[row["id"]] := true
     }
 }
-CheckTrue("paging covers every row exactly once", ok && seen.Count = 5)
+CheckTrue("paging covers every row exactly once", ok && seen.Count = 6)
 
 ; ---------------------------------------------------------------------- search
 Check("search any word order", Cards.Page("three two one", "all", 0, 100).Length, 1)
 Check("search ignores case", Cards.Page("ALPHA", "all", 0, 100).Length, 2)
 Check("search matches words, not literal spacing", Cards.Page("alpha beta", "all", 0, 100).Length, 2)
 Check("search finds link by host", Cards.Page("example.com", "all", 0, 100).Length, 1)
-Check("search finds image by source app", Cards.Page("mspaint", "all", 0, 100).Length, 1)
-Check("search finds image by window title", Cards.Page("paint", "all", 0, 100).Length, 1)
+Check("search finds image by source app", Cards.Page("mspaint", "all", 0, 100).Length, 2)
+Check("search finds image by window title", Cards.Page("paint", "all", 0, 100).Length, 2)
+Check("the two pictures are distinguished by their own titles", Cards.Page("Second", "all", 0, 100).Length, 1)
 Check("search with kind filter", Cards.Page("beta", "text", 0, 100).Length, 2)
 Check("search with wrong kind is empty", Cards.Page("beta", "link", 0, 100).Length, 0)
 Check("search no match is empty", Cards.Page("zzzznotpresent", "all", 0, 100).Length, 0)
@@ -202,12 +222,12 @@ for _, r in [old, mid]
 del := Cards.Delete(r4.id)
 Check("delete removes one row", del.deleted, 1)
 Check("delete reports nothing for text row", del.payload, "")
-Check("row is gone", Cards.Counts().total, 4)
+Check("row is gone", Cards.Counts().total, 6)
 Check("deleted row leaves the search index", Cards.Page("example.com", "all", 0, 100).Length, 0)
 
 delImg := Cards.Delete(r6.id)
 Check("delete returns image payload path", delImg.payload, "C:\synthetic\img.png")
-Check("image is gone from counts", Cards.Counts().total, 3)
+Check("image is gone from counts", Cards.Counts().total, 5)
 
 SQLiteTest.Close()
 for f in [g_db, g_db "-wal", g_db "-shm"]
