@@ -52,6 +52,9 @@ class Picker {
     ; sit before it hides itself and asks the caller to lock the vault. 0 = never.
     static lockMinutes := 0
     static onLock := 0
+    ; The window that was in front when this one opened, so focus can go back
+    ; there after a pick. 0 means "unknown", which is not the same as "none".
+    static prevHwnd := 0
 
     ; Opens the window on an already-open database. $onPick receives the card id
     ; (or 0 when the window is empty). $onDelete receives the card id.
@@ -62,6 +65,9 @@ class Picker {
         Picker.onDelete := onDelete
         Picker.lockMinutes := lockAfterMinutes
         Picker.onLock := onLock
+        ; Read before the window is shown: after Show the foreground is this
+        ; window, and the one to give focus back to would be lost.
+        Picker.prevHwnd := DllCall("user32.dll\GetForegroundWindow", "Ptr")
         t0 := QPC.Now()
         Picker._Build()
         Picker._Refresh(true)
@@ -398,10 +404,12 @@ class Picker {
             Picker.onPick.Call(id)
         }
         Picker.gui.Hide()
+        Picker._RestoreFocus()
     }
 
     static _OnClose(*) {
         Picker.gui.Hide()
+        Picker._RestoreFocus()
     }
 
     static _DeleteSelected() {
@@ -492,6 +500,52 @@ class Picker {
 
     static _FocusIsSearch() {
         return DllCall("GetFocus", "Ptr") = Picker.search.Hwnd
+    }
+
+    ; ------------------------------------------------------- giving focus back
+    ; The window is opened by a hotkey, so the application the owner was typing
+    ; in loses focus. Hiding the window does not give it back: the foreground
+    ; ends up on nothing, and a paste sent afterwards has no target. This puts
+    ; focus back on whatever was in front before the window appeared.
+    ;
+    ; The candidate is the window that was foreground when the automation saw it
+    ; (Picker.prevHwnd, captured before Show). Two guards are checked first, and
+    ; both are real:
+    ;   - the window we took focus from may have closed meanwhile, so it must
+    ;     still exist;
+    ;   - this process must not be giving focus to itself or to one of its own
+    ;     windows, which would be a no-op that looks like success.
+    ; A failure here is not fatal and is not hidden: the return value says what
+    ; happened, so a caller that sends a paste can refuse instead of typing into
+    ; whatever happens to be focused.
+    static _RestoreFocus(timeoutMs := 120) {
+        target := Picker.CanRestoreFocus(Picker.prevHwnd, Picker.gui ? Picker.gui.Hwnd : 0)
+        if !target.ok
+            return target
+        DllCall("user32.dll\SetForegroundWindow", "Ptr", target.hwnd)
+        deadline := QPC.Now() + timeoutMs * 1000
+        while QPC.Now() < deadline {
+            if DllCall("user32.dll\GetForegroundWindow", "Ptr") = target.hwnd
+                return {ok: true, hwnd: target.hwnd, reason: ""}
+            Sleep(1)
+        }
+        return {ok: false, hwnd: target.hwnd, reason: "focus_not_taken"}
+    }
+
+    ; The decision, split out so it can be tested without a real foreground
+    ; window: is this candidate one we may give focus back to?
+    static CanRestoreFocus(candidate, selfHwnd) {
+        if !candidate
+            return {ok: false, hwnd: 0, reason: "no_previous_window"}
+        if (candidate = selfHwnd)
+            return {ok: false, hwnd: 0, reason: "previous_is_self"}
+        if !DllCall("user32.dll\IsWindow", "Ptr", candidate)
+            return {ok: false, hwnd: 0, reason: "previous_window_gone"}
+        pid := 0
+        DllCall("user32.dll\GetWindowThreadProcessId", "Ptr", candidate, "UInt*", &pid)
+        if (pid = DllCall("kernel32.dll\GetCurrentProcessId", "UInt"))
+            return {ok: false, hwnd: 0, reason: "previous_is_self"}
+        return {ok: true, hwnd: candidate, reason: ""}
     }
 
     static _MoveSelection(delta) {

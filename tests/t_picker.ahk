@@ -263,8 +263,25 @@ Picker._OnFilterChanged()
 Sleep(60)
 Check("Any time restores everything", Picker.total, Cards.Counts().total)
 
-; ------------------------------------------------------------ status wording
-; The line under the list must not claim a filter is hiding things when the
+; ------------------------------------------------------- giving focus back
+; After a pick the window is hidden, and the application the owner was typing in
+; should get focus back or a paste has no target. The guard is a pure function,
+; so the refusals can be checked without a real foreground window.
+Check("no previous window is a refusal", Picker.CanRestoreFocus(0, 0).ok, false)
+Check("no previous window says why", Picker.CanRestoreFocus(0, 0).reason, "no_previous_window")
+Check("the window itself is not a target", Picker.CanRestoreFocus(1234, 1234).reason, "previous_is_self")
+
+; A window that no longer exists must not be focused: SetForegroundWindow on a
+; dead handle is a silent no-op, and the caller would think focus was restored.
+Check("a gone window is refused", Picker.CanRestoreFocus(0x7FFF0000, 0).reason, "previous_window_gone")
+
+; A real window belonging to another process is accepted. The desktop window is
+; used because it always exists and is owned by the shell, not by this test.
+desk := DllCall("user32.dll\GetDesktopWindow", "Ptr")
+CheckTrue("the shell's desktop window is accepted", Picker.CanRestoreFocus(desk, Picker.gui ? Picker.gui.Hwnd : 0).ok)
+Check("an accepted window reports the handle", Picker.CanRestoreFocus(desk, 0).hwnd, desk)
+
+;----------------------------------------------------------- status wording; The line under the list must not claim a filter is hiding things when the
 ; history is simply empty. Checked as a pure function so it needs no window.
 Check("an empty unfiltered history says there is none", Picker.StatusText(0, 0, false), "No history yet")
 Check("an empty filtered list says nothing matches", Picker.StatusText(0, 0, true), "No items match")
