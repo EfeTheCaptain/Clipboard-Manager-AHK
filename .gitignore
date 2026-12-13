@@ -57,6 +57,7 @@
 /tests/sqlite3.dll
 /tests/_scale_body.ahk
 /tests/_vault_*
+/tests/_settings_*
 
 # live clipboard history folders - never versioned
 *.db
@@ -65,5 +66,6 @@
 ClipboardImages/
 ClipboardText/
 Inbox/
+
 
 

@@ -1,0 +1,225 @@
+﻿; modules/settings.ahk
+; settings.ini: the small file next to the script that holds the tool's choices.
+;
+; Source of truth: docs/SPEC_v1.txt section 12, which lists the folder layout and
+; the keys with their defaults. Two keys are added here for features the spec
+; asks for elsewhere but never named a setting for:
+;   lock_minutes   - how long the window may sit idle before it locks (0 = never)
+;   vault_file     - the encrypted export, if the owner turns sealing on
+;
+; Rules this file follows:
+;   - A missing key is the default, not an error. A broken or unreadable INI is
+;     not fatal either: defaults are used and the problem is reported, because a
+;     clipboard tool that refuses to start over a typo in settings.ini is worse
+;     than one that starts with defaults.
+;   - A value that cannot be parsed is reported and replaced by the default, so a
+;     bad value never reaches the rest of the program as a wrong type.
+;   - Unknown keys are preserved on load and written back on save, so a newer
+;     build does not silently delete a setting an older one added.
+;   - The file is written as plain "key = value" text, one per line, so the owner
+;     can open it in Notepad. INI sections are accepted on read for compatibility
+;     with the spec's "[settings]" shape but everything is written to one section.
+
+class Settings {
+    static section := "settings"
+
+    ; Key -> default. Types are the type of the default (Integer or String), and
+    ; parsing follows that type rather than guessing from the text.
+    static defaults := Map(
+        "hotkey", "#v",
+        "images_folder", "ClipboardImages",
+        "text_folder", "ClipboardText",
+        "hide_from_capture", 1,
+        "big_text_kb", 50,
+        "search_prefix_kb", 100,
+        "image_note_mb", 10,
+        "duplicate_guard_seconds", 1,
+        "first_rows", 100,
+        "row_lines", 2,
+        "preview_lines", 30,
+        "ignore_apps", "Photoshop.exe",
+        "start_with_windows", 0,
+        "lock_minutes", 10,
+        "vault_file", ""
+    )
+
+    ; ---------------------------------------------------------------- reading
+    ; Returns {values: Map, problems: [string], path: string}. $values always has
+    ; an entry for every default key.
+    static Load(path) {
+        values := Map()
+        for k, v in Settings.defaults
+            values[k] := v
+        problems := []
+        if !FileExist(path) {
+            problems.Push("No settings file at " path "; using defaults.")
+            return {values: values, problems: problems, path: path}
+        }
+        text := ""
+        try {
+            text := FileRead(path, "UTF-8")
+        } catch as e {
+            problems.Push("Cannot read " path " (" e.Message "); using defaults.")
+            return {values: values, problems: problems, path: path}
+        }
+        for rawLine in StrSplit(StrReplace(text, "`r`n", "`n"), "`n") {
+            line := Trim(rawLine)
+            if (line = "" || SubStr(line, 1, 1) = ";" || SubStr(line, 1, 1) = "#")
+                continue
+            if (SubStr(line, 1, 1) = "[") {
+                idx := InStr(line, "]")
+                if idx > 1
+                    continue
+                problems.Push("Line is not a section header: " line)
+                continue
+            }
+            eq := InStr(line, "=")
+            if !eq {
+                problems.Push("Line has no '=' and was ignored: " line)
+                continue
+            }
+            key := Trim(SubStr(line, 1, eq - 1))
+            val := Trim(SubStr(line, eq + 1))
+            if (key = "") {
+                problems.Push("Line has no key and was ignored: " line)
+                continue
+            }
+            if !Settings.defaults.Has(key) {
+                ; Keep it, as a string, so a round trip does not lose it.
+                values[key] := val
+                continue
+            }
+            parsed := Settings._Parse(key, val, Settings.defaults[key])
+            if (parsed = Settings._Bad) {
+                problems.Push(Format("{} = [{}] is not a valid {}; using {}.",
+                    key, val, Settings._TypeName(Settings.defaults[key]), Settings.defaults[key]))
+                continue
+            }
+            values[key] := parsed
+        }
+        return {values: values, problems: problems, path: path}
+    }
+
+    ; A sentinel object, compared by reference: a string sentinel cannot work,
+    ; because an empty value compares equal to a sentinel that begins with Chr(0)
+    ; (the comparison stops at the null), which made every empty setting look
+    ; invalid.
+    static _Bad := {bad: true}
+
+    static _TypeName(v) {
+        return (Type(v) = "Integer" || Type(v) = "Float") ? "number" : "text"
+    }
+
+    static _Parse(key, text, default) {
+        if (Type(default) = "Integer" || Type(default) = "Float") {
+            if !RegExMatch(text, "^-?\d+$")
+                return Settings._Bad
+            return Integer(text)
+        }
+        return text
+    }
+
+    ; ----------------------------------------------------------------- writing
+    ; Writes every key. A short header explains the two lines that matter, so the
+    ; file is readable without the spec at hand. Returns the byte count written.
+    static Save(path, values) {
+        keys := []
+        for k, _ in values
+            keys.Push(k)
+        ; Defaults first, in their declared order, then any extra key alphabetically.
+        ordered := []
+        for k, _ in Settings.defaults
+            ordered.Push(k)
+        extras := []
+        for k in keys
+            if !Settings.defaults.Has(k)
+                extras.Push(k)
+        ; Sort() sorts a string's characters, not an array; an array of extras is
+        ; sorted by writing it to a newline list and back.
+        if (extras.Length > 1) {
+            joined := ""
+            for k in extras
+                joined .= (joined = "" ? "" : "`n") . k
+            sorted := []
+            for k in StrSplit(Sort(joined), "`n")
+                if (k != "")
+                    sorted.Push(k)
+            extras := sorted
+        }
+        for k in extras
+            ordered.Push(k)
+
+        text := "; Clipboard manager settings.`n"
+        text .= "; One 'key = value' per line. Changes take effect at the next start.`n"
+        text .= "; [settings]`n"
+        for k in ordered {
+            v := values.Has(k) ? values[k] : Settings.defaults[k]
+            text .= k . " = " . v . "`n"
+        }
+        return Settings._WriteText(path, text)
+    }
+
+    ; Writes to a temporary file and replaces the target, so an interrupted save
+    ; cannot leave a half-written settings file that loses every setting.
+    static _WriteText(path, text) {
+        tmp := path . ".tmp"
+        try {
+            if FileExist(tmp)
+                FileDelete(tmp)
+            FileAppend(text, tmp, "UTF-8")
+            if FileExist(path)
+                FileDelete(path)
+            FileMove(tmp, path)
+        } catch as e {
+            if FileExist(tmp)
+                FileDelete(tmp)
+            throw Error("Cannot write " path " (" e.Message ")")
+        }
+        return StrLen(text)
+    }
+}
+
+; modules/settings.ahk also holds the idle rule, because both answer "what does
+; the owner want" and both are tested without a window.
+;
+; IdleTracker answers one question: has the user been away long enough that the
+; window should lock? It reads the system-wide last-input time, so it counts time
+; the user spent in other applications too, which is the point: a clipboard
+; window left open on screen must not stay unlocked while nobody is at the PC.
+class IdleTracker {
+    ; $thresholdMinutes 0 means "never lock".
+    static ShouldLock(thresholdMinutes, lastInputTick := 0, nowTick := 0) {
+        if (thresholdMinutes <= 0)
+            return false
+        if (lastInputTick = 0)
+            lastInputTick := IdleTracker.LastInputTick()
+        if (nowTick = 0)
+            nowTick := DllCall("kernel32.dll\GetTickCount64", "Int64")
+        ; GetTickCount64 wraps after 584 million years; a negative difference can
+        ; only mean the input tick is in the future, which is not a lock reason.
+        elapsed := nowTick - lastInputTick
+        if (elapsed < 0)
+            return false
+        return elapsed >= thresholdMinutes * 60 * 1000
+    }
+
+    static LastInputTick() {
+        st := Buffer(8 + 4 + 4 + 4 + 8, 0)
+        ; LASTINPUTINFO is {cbSize: UINT, dwTime: DWORD}. dwTime is a 32-bit
+        ; GetTickCount value, so it must be extended against 64-bit now, not
+        ; compared directly, or the check breaks after 49.7 days of uptime.
+        NumPut("UInt", 8, st, 0)
+        if !DllCall("user32.dll\GetLastInputInfo", "Ptr", st)
+            return 0
+        dw := NumGet(st, 4, "UInt")
+        now := DllCall("kernel32.dll\GetTickCount64", "Int64")
+        low := now & 0xFFFFFFFF
+        high := now >> 32
+        ; Reconstruct the 64-bit tick whose low 32 bits equal dw.
+        cand := (high << 32) | dw
+        if (cand > now)
+            cand -= 0x100000000
+        return cand
+    }
+}
+
