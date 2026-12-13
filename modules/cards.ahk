@@ -122,6 +122,34 @@ class Cards {
         return {status: "refreshed", id: id, fp: fp}
     }
 
+    ; ------------------------------------------------------------- pictures
+    ; Stores one captured picture. The card carries the picture fingerprint, its
+    ; size in bytes and its pixel dimensions. $imagePath is where the bytes live:
+    ; a plaintext file on disk, or, for the sealed store, a sidecar reference the
+    ; product resolves. This layer never reads or writes the picture itself.
+    ;
+    ; An image has no text, so hashing its (empty) text would give every picture
+    ; the same fingerprint and collapse them into one card - the bug fixed earlier.
+    ; The spec (§3 rule 5) compares images by their picture data, so the caller
+    ; must supply that fingerprint; this layer has never seen the bytes.
+    ;
+    ; Returns the same {status, id, fp} shape as Add.
+    static AddImage(fp, width, height, byteSize, imagePath := "",
+        sourceApp := "", sourceTitle := "") {
+        if (fp = "")
+            throw Error("AddImage needs a picture fingerprint")
+        opts := Map("fp", fp)
+        opts["image_path"] := imagePath
+        opts["width"] := width
+        opts["height"] := height
+        ; A one-line note is the row text for an image; it is never hashed and is
+        ; never used for comparison. The fingerprint above is what identifies it.
+        r := Cards.Add("[image] " width "x" height, "image", sourceApp, sourceTitle, opts)
+        if (r.status = "inserted")
+            SQLiteTest.Query("UPDATE items SET size = ? WHERE id = ?", byteSize, r.id)
+        return r
+    }
+
     ; ------------------------------------------------------------- reading
     ; Tab counts. One query for all kinds, no per-tab count.
     static Counts() {

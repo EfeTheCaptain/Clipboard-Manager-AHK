@@ -229,6 +229,40 @@ delImg := Cards.Delete(r6.id)
 Check("delete returns image payload path", delImg.payload, "C:\synthetic\img.png")
 Check("image is gone from counts", Cards.Counts().total, 5)
 
+; --------------------------------------------------------- AddImage (pictures)
+; AddImage is the one writer for a captured picture: fingerprint from the bytes,
+; pixel size, byte size, and where the bytes live. It must not need a text value
+; and must not hash the empty string.
+ai := Cards.AddImage("img-fp-addimage-1", 1920, 1080, 48213, "C:\synthetic\shot.png", "ScreenClip.exe", "Snipping Tool")
+Check("AddImage inserts a picture", ai.status, "inserted")
+Check("AddImage returns an id", ai.id > 0, true)
+af := Cards.Full(ai.id)
+Check("AddImage labels the card an image", af["kind"], "image")
+Check("AddImage records the pixel width", af["image_w"], 1920)
+Check("AddImage records the pixel height", af["image_h"], 1080)
+Check("AddImage records the byte size", af["size"], 48213)
+Check("AddImage records where the bytes live", af["image_path"], "C:\synthetic\shot.png")
+Check("AddImage keeps the source app", af["source_app"], "ScreenClip.exe")
+CheckTrue("AddImage row text is a readable note", InStr(af["text_content"], "1920x1080") > 0)
+
+; Same picture bytes again: same fingerprint, one row, refreshed count.
+ai2 := Cards.AddImage("img-fp-addimage-1", 1920, 1080, 48213, "C:\synthetic\shot.png")
+Check("a repeated picture refreshes, does not add", ai2.status, "refreshed")
+Check("a repeated picture is the same row", ai2.id, ai.id)
+
+; A different picture with identical dimensions is a different row: the
+; fingerprint, not the size, is the identity.
+ai3 := Cards.AddImage("img-fp-addimage-2", 1920, 1080, 51999, "C:\synthetic\shot2.png")
+Check("an equal-size different picture is a new row", ai3.status, "inserted")
+Check("two pictures with equal sizes stay distinct", ai3.id != ai.id, true)
+
+threwImg := false
+try Cards.AddImage("", 10, 10, 100, "C:\synthetic\nofp.png")
+catch
+    threwImg := true
+CheckTrue("AddImage refuses a picture with no fingerprint", threwImg)
+Check("kind count still names three images", Cards.Counts().byKind["image"], 3)
+
 SQLiteTest.Close()
 for f in [g_db, g_db "-wal", g_db "-shm"]
     if FileExist(f)
