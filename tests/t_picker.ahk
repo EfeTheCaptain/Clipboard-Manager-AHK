@@ -119,11 +119,27 @@ Check("list row count equals rows loaded", Picker.lv.GetCount(), Picker.pageSize
 ; --------------------------------------------------------------- search path
 ; Type into the search box the way the control reports typing: set the text,
 ; then post the EN_CHANGE notification the edit would send.
+; Before this was a fixed Sleep(420) -- "longer than the 180 ms debounce" -- which
+; is a guess about how long the message loop will take, not a wait for the result.
+; Under load the debounce timer can fire late, so the assertion read Picker.total
+; before _RefreshInner had run and saw the previous query's number. Wait for the
+; window to agree with the query layer instead; the fixed sleep stays only as a
+; backstop against a genuine hang turning a failure into an infinite loop.
+WaitFor(pred, ms := 5000) {
+    t0 := A_TickCount
+    while (A_TickCount - t0 < ms) {
+        if pred.Call()
+            return true
+        Sleep(20)
+    }
+    return false
+}
 TypeSearch(text) {
     Picker.search.Value := text
     cid := DllCall("user32.dll\GetDlgCtrlID", "Ptr", Picker.search.Hwnd, "Int")
     PostMessage(0x0111, (cid & 0xFFFF) | (0x0300 << 16), Picker.search.Hwnd, , "ahk_id " Picker.gui.Hwnd)
-    Sleep(420)   ; longer than the 180 ms debounce
+    want := Cards.SearchCount(text, "all", 0)
+    WaitFor(() => Picker.total = want)
 }
 TypeSearch("synthetic row 7")
 CheckTrue("search narrowed the result", Picker.total < 20 && Picker.total > 0)
