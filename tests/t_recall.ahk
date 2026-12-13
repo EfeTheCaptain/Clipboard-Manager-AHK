@@ -119,8 +119,11 @@ FakeWriter(s) {
 Recall.Arm(FakeWriter)
 
 r := Recall.Place(Recall.Payload(imageId))
-CheckTrue("an image is refused", !r.placed)
-Check("the image refusal names itself", r.reason, "image_not_supported")
+CheckTrue("an image without an image writer is refused", !r.placed)
+Check("the unarmed-image refusal names itself", r.reason, "image_not_armed")
+r := Recall.Place(Recall.Payload(noteId))
+CheckTrue("an image note is refused", !r.placed)
+Check("an image note refusal names itself", r.reason, "image_note")
 r := Recall.Place(Recall.Payload(emptyId))
 Check("an empty card refusal names itself", r.reason, "empty_item")
 r := Recall.Place(Recall.Payload(999999))
@@ -128,13 +131,73 @@ Check("a gone card refusal names itself", r.reason, "item_gone")
 Check("no refusal reached the writer", sent.Length, 0)
 Check("no refusal counted as placed", Recall.placed, 0)
 
-; --------------------------------------------------------------- place a text
+; --------------------------------------------------------------- place a picture
+; The loader and writer are stubs: no sidecar, no clipboard. What is proven is the
+; decision order and that bytes (not a path) reach the writer.
+loadedRefs := []
+imgWrites := []
+FakeLoader(ref) {
+    global loadedRefs
+    loadedRefs.Push(ref)
+    if (ref = "C:\synthetic\recall.png")
+        return {ok: true, png: Buffer(16, 7), len: 16}
+    return {ok: false}
+}
+FakeImageWriter(png, len) {
+    global imgWrites
+    imgWrites.Push({size: png.Size, len: len, byte0: NumGet(png, 0, "UChar")})
+}
+Recall.ArmImages(FakeLoader, FakeImageWriter)
+r := Recall.Place(Recall.Payload(imageId))
+CheckTrue("an armed image is placed", r.placed)
+Check("the image loader was asked for the stored path", loadedRefs.Length, 1)
+Check("the loader was given the card's reference", loadedRefs[1], "C:\synthetic\recall.png")
+Check("the image writer was called once", imgWrites.Length, 1)
+Check("the image writer got the loaded bytes", imgWrites[1].len, 16)
+Check("the image bytes reached the writer intact", imgWrites[1].byte0, 7)
+
+; A note row has no reference, so the loader is never called for it.
+before := loadedRefs.Length
+r := Recall.Place(Recall.Payload(noteId))
+Check("an image note is refused even when armed", r.reason, "image_note")
+Check("a note never reaches the loader", loadedRefs.Length, before)
+
+; A loader that cannot read the stored bytes is a distinct refusal.
+BadLoader(ref) {
+    return {ok: false}
+}
+Recall.ArmImages(BadLoader, FakeImageWriter)
+r := Recall.Place(Recall.Payload(imageId))
+Check("an unreadable picture names itself", r.reason, "image_unreadable")
+
+; A loader (or a damaged sealed record) can throw instead of returning. A paste
+; must not turn that into a dialog, so it is the same named refusal.
+ThrowLoader(ref) {
+    throw Error("synthetic damaged record")
+}
+Recall.ArmImages(ThrowLoader, FakeImageWriter)
+r := Recall.Place(Recall.Payload(imageId))
+Check("a loader that throws is a named refusal", r.reason, "image_unreadable")
+
+; A writer that cannot reach the clipboard is also named, and is not counted.
+ThrowWriter(png, len) {
+    throw Error("synthetic clipboard refusal")
+}
+Recall.ArmImages(FakeLoader, ThrowWriter)
+r := Recall.Place(Recall.Payload(imageId))
+Check("a writer that throws is a named refusal", r.reason, "image_write_failed")
+
+Recall.Disarm()
+; Re-arm the text writer for the text-placement checks below; Disarm clears both.
+Recall.Arm(FakeWriter)
+
+
 r := Recall.Place(Recall.Payload(linkId))
 CheckTrue("a text payload is placed", r.placed)
 Check("placed has no reason attached", r.reason, "")
 Check("the writer received exactly one string", sent.Length, 1)
 Check("the writer received the stored bytes", sent[1], "https://example.com/x")
-Check("placing was counted", Recall.placed, 1)
+Check("placing was counted", Recall.placed, 2)  ; the picture above also counted
 
 r := Recall.Place(Recall.Payload(textId))
 Check("the second placement carries multi-line bytes", sent[2], body)
@@ -142,7 +205,7 @@ Check("the second placement carries multi-line bytes", sent[2], body)
 Recall.Disarm()
 r := Recall.Place(Recall.Payload(textId))
 Check("disarming stops further placement", r.reason, "clipboard_not_armed")
-Check("disarming did not forget earlier placements", Recall.placed, 2)
+Check("disarming did not forget earlier placements", Recall.placed, 3)
 
 ; -------------------------------------------------------------- bookkeeping
 before := Cards.Full(textId)

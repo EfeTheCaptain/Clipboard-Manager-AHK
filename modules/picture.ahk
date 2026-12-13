@@ -146,6 +146,31 @@ class Picture {
         return Hash.ToHex(Hash.SHA256(pngBuf))
     }
 
+    ; Reads stored PNG bytes back, for a picture card kept as a plaintext file.
+    ; Returns {ok, png, len}; a missing, empty or unreadable file is {ok: false},
+    ; never a throw into a paste. The bytes are not re-validated beyond the size
+    ; cap: they are the ones this project wrote, and a bad record fails at decode.
+    static ReadFile(path) {
+        if (path = "" || !FileExist(path))
+            return {ok: false}
+        try {
+            f := FileOpen(path, "r", "UTF-8-RAW")
+            if !f
+                return {ok: false}
+            try {
+                len := f.Length
+                if (len <= 0 || len > Picture.maxBytes)
+                    return {ok: false}
+                buf := Buffer(len, 0)
+                if (f.RawRead(buf, len) != len)
+                    return {ok: false}
+            } finally f.Close()
+            return {ok: true, png: buf, len: len}
+        } catch {
+            return {ok: false}
+        }
+    }
+
     ; ------------------------------------------------------------- internals
     static _Copy(buf, len) {
         out := Buffer(len)

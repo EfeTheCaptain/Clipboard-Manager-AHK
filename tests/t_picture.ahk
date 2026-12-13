@@ -149,6 +149,27 @@ DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", im.pBitmap, "Int", 0, "Int", 0, "UI
 Check("decoded pixel red survives", (argb >> 16) & 0xFF, 0xC8)
 Check("decoded pixel green survives", (argb >> 8) & 0xFF, 0x60)
 Check("decoded pixel blue survives", argb & 0xFF, 0x20)
+
+; -------------------------------------------------------- reading a stored file
+; A plaintext-mode card keeps the path to the PNG this project wrote. Reading it
+; back must give those exact bytes, and every failure must be {ok: false} rather
+; than a throw into a paste.
+tmpPath := A_ScriptDir . "\_t_picture_stored.png"
+try FileDelete(tmpPath)
+f := FileOpen(tmpPath, "w", "UTF-8-RAW")
+f.RawWrite(r.png, r.len)
+f.Close()
+rd := Picture.ReadFile(tmpPath)
+Check("a stored file reads back", rd.ok, true)
+Check("the stored file keeps its length", rd.len, r.len)
+Check("the stored bytes keep their fingerprint", Picture.Fingerprint(rd.png, rd.len), fp)
+Check("a missing file is a refusal, not a throw", Picture.ReadFile(A_ScriptDir . "\_nope.png").ok, false)
+Check("an empty path is a refusal", Picture.ReadFile("").ok, false)
+f := FileOpen(tmpPath, "w", "UTF-8-RAW")
+f.Close()
+Check("an empty file is a refusal", Picture.ReadFile(tmpPath).ok, false)
+FileDelete(tmpPath)
+
 Say("")
 Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
 Say(g_fail = 0 ? "ALL_ASSERTIONS_PASS" : "ASSERTIONS_FAILED")

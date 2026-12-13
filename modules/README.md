@@ -102,7 +102,7 @@ synthetic test under `tests/` that touches no clipboard and no real history.
 | `cards.ahk` | Product card layer over `database.ahk`: `EnsureSchema`, `Add`, `Counts`, `Page`, `SearchCount`, `Full`, `TogglePin`, `Delete`. Adds columns to an existing database and never rewrites one. Plaintext; callers pass text in. An image must arrive with `opts.fp` (the picture's own fingerprint), because an image has no text to hash. |
 | `format.ahk` | Row label, title, detail and preview text for the window. Pure functions of a row. |
 | `picker.ahk` | The history window: tabs with counts, search, one page of rows, preview, time filter, paging, auto-lock. Never touches the clipboard; picking calls back with a card id. |
-| `recall.ahk` | Card id to clipboard payload: `Decide`, `Payload`, `Place`, `Arm`, `MarkUsed`. Placing is impossible until a writer is armed, so loading this file cannot overwrite the owner's clipboard. Images are refused (`image_not_supported`), not faked from a path. |
+| `recall.ahk` | Card id to clipboard payload: `Payload`, `Place`, `Arm`, `ArmImages`, `MarkUsed`. Placing is impossible until a writer is armed, so loading this file cannot overwrite the owner's clipboard. A picture is placed only through an armed loader+writer pair; without them it is refused by name (`image_not_armed`), never faked from a path. |
 | `settings.ahk` | `settings.ini` load/save with per-key defaults, plus `IdleTracker` (system idle time) for auto-lock. |
 | `vault.ahk` | Portable PIN vault: PBKDF2-HMAC-SHA256 then AES-256-GCM via `bcrypt.dll`. A canary record distinguishes a wrong PIN from a damaged file. Tested but NOT wired into the product path: `history.db` is still plaintext. |
 

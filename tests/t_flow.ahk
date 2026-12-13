@@ -139,7 +139,9 @@ CheckTrue("the row shows the new count", InStr(detail, "x2") > 0)
 CheckTrue("the tab title carries the same total",
     InStr(GetTabText(Picker.tabCtl.Hwnd, 0), "(3)") > 0)
 
-; --------------------------------------------------- an image is not pasteable
+; ------------------------------------------- an image with no image writer armed
+; Here only the text writer is armed. A picture must be refused by name, so it is
+; not counted as used and nothing is typed; t_recall proves the armed path.
 imgRow := RowOf(imageId)
 CheckTrue("the image is in the list", imgRow > 0)
 Picker._SelectRow(imgRow)
@@ -149,8 +151,8 @@ g_picked := 0
 Picker._OnPick()
 Sleep(60)
 Check("picking an image still reports it", g_picked, imageId)
-Check("an image is not counted as used", g_used, 0)
-Check("an image adds nothing to the clipboard", sent.Length, 1)
+Check("an image with no image writer is not counted as used", g_used, 0)
+Check("an image with no image writer adds nothing to the clipboard", sent.Length, 1)
 
 ; ------------------------------------------------- a deleted card, still selected
 Cards.Delete(imageId)

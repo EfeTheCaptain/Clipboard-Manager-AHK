@@ -219,11 +219,38 @@ LogStartup(text) {
 ; -------------------------------------------------------------- clipboard use
 ; Placing a picked item on the clipboard is only allowed when paste is armed.
 ; The writer is A_Clipboard; Recall still decides whether a card may be placed.
-if decide.paste
+if decide.paste {
     Recall.Arm(PlaceText)
+    Recall.ArmImages(LoadPicture, PutPicture)
+}
 
 PlaceText(s) {
     A_Clipboard := s
+}
+
+; Turns a card's stored reference back into PNG bytes. In vault mode the card
+; holds "vault:<id>" and the bytes come out of the sealed sidecar; otherwise the
+; reference is a path to a PNG written by SavePicture. A missing file or payload
+; is {ok: false}, never an exception into the picker.
+LoadPicture(ref) {
+    global usingVault
+    if (SubStr(ref, 1, 6) = "vault:") {
+        if !usingVault
+            return {ok: false}
+        b := SecureStore.GetBlob(SubStr(ref, 7))
+        if !IsObject(b)
+            return {ok: false}
+        return {ok: true, png: b.buf, len: b.len}
+    }
+    return Picture.ReadFile(ref)
+}
+
+; Puts canonical PNG bytes on the clipboard as a picture. ImagePut accepts a
+; pointer+size pair and decodes through GDI+, which is the same library the
+; capture side used to produce these bytes. The text on the clipboard is
+; replaced, exactly as PlaceText does; that is the point of picking.
+PutPicture(png, len) {
+    ImagePutClipboard({ptr: png.Ptr, size: len})
 }
 
 ; The item callback. The window has already hidden itself and given focus back,

@@ -19,10 +19,11 @@
 ;     text is a decision this file makes; the write itself is the caller's.
 ;   - It does not send keys. Auto-paste is modules/paste.ahk's decision, and it
 ;     needs a target window that has already been chosen.
-;   - It does not restore images. An image card carries the PNG path it was saved
-;     to, and the path is returned for inspection, but putting picture bytes back
-;     on the clipboard needs a format writer this build does not have. Saying
-;     "image_not_supported" is honest; pretending a path is a picture is not.
+;   - It does not restore images by itself. An image card carries the reference
+;     its PNG was saved under (a plaintext file, or, in vault mode, a sealed
+;     sidecar id), and that reference is only turned back into bytes by a loader
+;     the caller supplies through ArmImages. Without one, a picture is refused by
+;     name rather than faked.
 ;
 ; Honest limits:
 ;   - Setting the clipboard to plain text gives up every other clipboard format
@@ -35,6 +36,8 @@
 class Recall {
     ; 0 means "no writer armed"; nothing can reach the clipboard in that state.
     static writer := 0
+    static imageLoader := 0   ; ref -> {ok, png, len}; reads stored picture bytes
+    static imageWriter := 0   ; (png, len) -> puts picture bytes on the clipboard
     static placed := 0        ; diagnostic count of calls that wrote the clipboard
 
     ; Arms placing. $writer receives exactly one string and is responsible for
@@ -45,8 +48,21 @@ class Recall {
         Recall.writer := writer
     }
 
+    ; Arms picture placing separately, because a picture is bytes and a text
+    ; writer takes a string. $loader turns the card's stored reference into PNG
+    ; bytes (a sealed sidecar or a plaintext file); $writer puts those bytes on the
+    ; clipboard. With either missing, an image is refused rather than faked.
+    static ArmImages(loader, writer) {
+        if !(IsObject(loader) && IsObject(writer))
+            throw Error("Recall.ArmImages needs a loader and a writer")
+        Recall.imageLoader := loader
+        Recall.imageWriter := writer
+    }
+
     static Disarm() {
         Recall.writer := 0
+        Recall.imageLoader := 0
+        Recall.imageWriter := 0
     }
 
     ; ------------------------------------------------------------- reading
@@ -93,10 +109,41 @@ class Recall {
         if (status = "empty")
             return {placed: false, reason: "empty_item"}
         if (status = "image")
-            return {placed: false, reason: "image_not_supported"}
+            return Recall._PlaceImage(payload)
         if !Recall.writer
             return {placed: false, reason: "clipboard_not_armed"}
         Recall.writer.Call(payload.text)
+        Recall.placed++
+        return {placed: true, reason: ""}
+    }
+
+    ; A picture needs bytes, not a string. The card's stored reference is handed
+    ; to the loader, and the resulting PNG bytes to the image writer. Refusals
+    ; stay distinct and named: a note row with no reference (image_note), no
+    ; loader/writer armed (image_not_armed), a reference the loader cannot read
+    ; (image_unreadable), and a writer that fails to reach the clipboard
+    ; (image_write_failed). Each is a refusal, never a crash in a paste.
+    static _PlaceImage(payload) {
+        ; payload is an Object literal (from Payload), not a Map: MapGet would
+        ; silently return the default and every image would look like a note.
+        ref := (IsObject(payload) && payload.HasProp("imagePath")) ? payload.imagePath : ""
+        if (ref = "")
+            return {placed: false, reason: "image_note"}
+        if !(Recall.imageLoader && Recall.imageWriter)
+            return {placed: false, reason: "image_not_armed"}
+        ; A loader reads a file or decrypts a payload, so it can fail. A damaged
+        ; record is a refusal with a name, not a crash in the middle of a paste.
+        try loaded := Recall.imageLoader.Call(ref)
+        catch
+            return {placed: false, reason: "image_unreadable"}
+        if !(IsObject(loaded) && loaded.ok)
+            return {placed: false, reason: "image_unreadable"}
+        ; The writer talks to GDI+ and the clipboard, so it can fail. A throw there
+        ; is a refusal, not a crash: nothing typed into another application should
+        ; end in a dialog.
+        try Recall.imageWriter.Call(loaded.png, loaded.len)
+        catch
+            return {placed: false, reason: "image_write_failed"}
         Recall.placed++
         return {placed: true, reason: ""}
     }
