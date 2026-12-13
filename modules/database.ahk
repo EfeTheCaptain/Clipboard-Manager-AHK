@@ -412,6 +412,74 @@ class SQLiteTest {
         if SQLiteTest.db
             DllCall("sqlite3.dll\sqlite3_close", "Ptr", SQLiteTest.db)
         SQLiteTest.db := 0
+        SQLiteTest.dbPath := ""
+    }
+
+    ; ------------------------------------------------------------ memory images
+    ; The PIN-protected store never opens a plaintext database file. SQLite runs
+    ; against :memory:, including the FTS5 index, and the sealed file contains a
+    ; serialized image of that database. A memory database cannot have a WAL:
+    ; journal_mode reports "memory", so there is no history.db-wal to leak the
+    ; rows the main file was supposed to protect.
+    static InitMemory() {
+        SQLiteTest.Init(":memory:", true)
+        SQLiteTest.Exec("PRAGMA journal_mode=MEMORY")
+        ; Sorting and temporary b-trees must not spill plaintext to a disk file.
+        ; This is a SQLite setting, not a claim that Windows never swaps memory.
+        SQLiteTest.Exec("PRAGMA temp_store=MEMORY")
+        SQLiteTest.Exec("PRAGMA synchronous=OFF")
+        return SQLiteTest
+    }
+
+    ; Returns {buf, len}. sqlite3_serialize allocates with sqlite3_malloc, so the
+    ; bytes are copied into an AHK Buffer and sqlite's allocation is freed here.
+    ; The caller must keep buf alive while decrypting or deserializing it.
+    static Serialize() {
+        if !SQLiteTest.db
+            throw Error("Serialize needs an open database")
+        schema := SQLiteTest._U8("main")
+        len := 0
+        p := DllCall("sqlite3.dll\sqlite3_serialize", "Ptr", SQLiteTest.db,
+            "Ptr", schema.Ptr, "Int64*", &len, "UInt", 0, "Ptr")
+        if !p || len <= 0
+            throw Error("sqlite3_serialize failed")
+        buf := Buffer(len, 0)
+        try {
+            DllCall("kernel32.dll\RtlMoveMemory", "Ptr", buf.Ptr, "Ptr", p, "UPtr", len)
+        } finally {
+            DllCall("sqlite3.dll\sqlite3_free", "Ptr", p)
+        }
+        return {buf: buf, len: len}
+    }
+
+    ; Replaces the open database with a serialized image. The destination buffer
+    ; comes from sqlite3_malloc64 and is owned by SQLite after success: with
+    ; FREEONCLOSE sqlite frees it on Close, and RESIZEABLE lets new rows grow the
+    ; image instead of making the restored history read-only.
+    static LoadImage(buf, len) {
+        if !IsObject(buf) || len <= 0 || buf.Size < len
+            throw Error("LoadImage needs a complete database buffer")
+        SQLiteTest.Close()
+        SQLiteTest.InitMemory()
+        mem := DllCall("sqlite3.dll\sqlite3_malloc64", "Int64", len, "Ptr")
+        if !mem
+            throw Error("sqlite3_malloc64 failed for " len " bytes")
+        DllCall("kernel32.dll\RtlMoveMemory", "Ptr", mem, "Ptr", buf.Ptr, "UPtr", len)
+        schema := SQLiteTest._U8("main")
+        ; SQLITE_DESERIALIZE_FREEONCLOSE=1, RESIZEABLE=2.
+        rc := DllCall("sqlite3.dll\sqlite3_deserialize", "Ptr", SQLiteTest.db,
+            "Ptr", schema.Ptr, "Ptr", mem, "Int64", len, "Int64", len,
+            "UInt", 0x3, "Int")
+        if (rc != 0) {
+            DllCall("sqlite3.dll\sqlite3_free", "Ptr", mem)
+            SQLiteTest.Close()
+            throw Error("sqlite3_deserialize failed (" rc ")")
+        }
+        ; Statements prepared against the previous empty image must not survive.
+        for _, stmt in SQLiteTest.stmtCache
+            DllCall("sqlite3.dll\sqlite3_finalize", "Ptr", stmt)
+        SQLiteTest.stmtCache.Clear()
+        return SQLiteTest
     }
 }
 
