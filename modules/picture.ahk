@@ -139,11 +139,13 @@ class Picture {
     }
 
     ; Fingerprint of the canonical PNG bytes: identity of the picture, not of the
-    ; clipboard payload that delivered it.
+    ; clipboard payload that delivered it. Hashing exactly $len bytes (not the
+    ; buffer's capacity) keeps a picture's identity stable whether its bytes came
+    ; straight from the encoder or back out of the sealed sidecar.
     static Fingerprint(pngBuf, len) {
         if !IsObject(pngBuf) || len <= 0 || pngBuf.Size < len
             return ""
-        return Hash.ToHex(Hash.SHA256(pngBuf))
+        return Hash.ToHex(Hash.SHA256(pngBuf, len))
     }
 
     ; Reads stored PNG bytes back, for a picture card kept as a plaintext file.

@@ -163,6 +163,15 @@ rd := Picture.ReadFile(tmpPath)
 Check("a stored file reads back", rd.ok, true)
 Check("the stored file keeps its length", rd.len, r.len)
 Check("the stored bytes keep their fingerprint", Picture.Fingerprint(rd.png, rd.len), fp)
+
+; A buffer may be larger than its content: UnsealBytes sizes by ciphertext length,
+; so a shorter plaintext leaves trailing NULs. The fingerprint must describe the
+; $len bytes, not the buffer's capacity, or the same picture gets two identities.
+padded := Buffer(rd.len + 7, 0)
+p := DllCall("RtlMoveMemory", "Ptr", padded.Ptr, "Ptr", rd.png.Ptr, "UPtr", rd.len)
+Check("a padded buffer fingerprints by its length", Picture.Fingerprint(padded, rd.len), fp)
+Check("a longer length is a different fingerprint", Picture.Fingerprint(padded, rd.len + 1) != fp, true)
+Check("a length past the buffer is refused", Picture.Fingerprint(padded, padded.Size + 1), "")
 Check("a missing file is a refusal, not a throw", Picture.ReadFile(A_ScriptDir . "\_nope.png").ok, false)
 Check("an empty path is a refusal", Picture.ReadFile("").ok, false)
 f := FileOpen(tmpPath, "w", "UTF-8-RAW")

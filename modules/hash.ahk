@@ -44,13 +44,21 @@ class Hash {
 
     ; Hashes a Buffer of raw bytes and returns a new 32-byte Buffer.
     ; One BCryptHash call does init, update and finish together.
-    static SHA256(data) {
+    ; $len lets a caller hash only the meaningful prefix of a larger buffer. That
+    ; matters because UnsealBytes returns a buffer sized for the ciphertext but
+    ; only filled to pLen: hashing Size instead would mix in trailing NULs and
+    ; make the same bytes fingerprint differently depending on how they arrived.
+    static SHA256(data, len := -1) {
         Hash.Init()
+        if (len < 0)
+            len := data.Size
+        if (len > data.Size)
+            throw Error("SHA256 length exceeds the buffer")
         digest := Buffer(32, 0)
         status := DllCall("bcrypt.dll\BCryptHash"
             , "Ptr", Hash.provider
             , "Ptr", 0, "UInt", 0            ; no HMAC secret
-            , "Ptr", data.Ptr, "UInt", data.Size
+            , "Ptr", data.Ptr, "UInt", len
             , "Ptr", digest.Ptr, "UInt", 32
             , "Int")
         if status != 0
