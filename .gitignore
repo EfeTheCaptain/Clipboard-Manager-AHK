@@ -46,6 +46,16 @@
 !/modules/
 !/modules/**
 
+# tests/ - synthetic tests that need no clipboard and no real history.
+# Their result files are output, not source.
+!/tests/
+!/tests/**
+/tests/*_results.txt
+/tests/*.db
+/tests/*.db-wal
+/tests/*.db-shm
+/tests/sqlite3.dll
+
 # live clipboard history folders - never versioned
 *.db
 *.db-wal
