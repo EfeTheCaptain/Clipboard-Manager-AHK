@@ -1,4 +1,4 @@
-# tests/run_tests.ps1
+﻿# tests/run_tests.ps1
 # Runs every synthetic test in this folder and prints one verdict per test.
 #
 # Requirements: AutoHotkey v2 at the default install path, and sqlite3.dll in
@@ -23,7 +23,7 @@ if (-not (Test-Path (Join-Path $root 'sqlite3.dll'))) {
 Copy-Item (Join-Path $root 'sqlite3.dll') (Join-Path $here 'sqlite3.dll') -Force
 
 $failed = 0
-foreach ($t in @('t_kinds.ahk', 't_cards.ahk')) {
+foreach ($t in @('t_kinds.ahk', 't_cards.ahk', 't_format.ahk')) {
     $script = Join-Path $here $t
     $name   = [IO.Path]::GetFileNameWithoutExtension($t)
     $res    = Join-Path $here "${name}_results.txt"
@@ -69,3 +69,4 @@ if ($failed -eq 0) {
 }
 Write-Host "SUITE_VERDICT=FAILURES=$failed"
 exit 1
+
