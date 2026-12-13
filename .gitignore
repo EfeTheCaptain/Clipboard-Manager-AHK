@@ -42,6 +42,15 @@
 !/stage0_lib/LICENSE-SQLite-wrapper.txt
 !/stage0_lib/LICENSE-ImagePut.txt
 
+# the main script: the one file the owner runs
+!/clipboard.ahk
+
+# local state, never versioned: the history itself, the arming switch the
+# owner flips, their settings, and anything the tool logs
+/armed.flag
+/settings.ini
+/logs/
+
 # modules/ - proven pieces with local version control
 !/modules/
 !/modules/**
@@ -58,6 +67,9 @@
 /tests/_scale_body.ahk
 /tests/_vault_*
 /tests/_settings_*
+
+# scratch files written by hand, probes and errcapture during a run
+/tests/_*
 
 # live clipboard history folders - never versioned
 *.db
