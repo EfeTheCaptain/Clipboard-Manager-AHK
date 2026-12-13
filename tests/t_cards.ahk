@@ -198,6 +198,19 @@ try {
 Check("punctuation search does not throw", threw, "")
 Check("punctuation search returns rows", hits, 0)
 
+; Punctuation must also still FIND the row that contains it. The old test only
+; proved "does not throw, matches nothing", which a query silently swallowed to
+; zero rows would also pass. These are tokens a bare FTS5 MATCH rejects.
+p1 := Cards.Add("see bug-report: src/app.ahk and a-b_c@example.com", "text").id
+Check("a hyphenated word is found", Cards.Page("bug-report", "all", 0, 100).Length, 1)
+Check("a colon-terminated word is found", Cards.Page("bug-report:", "all", 0, 100).Length, 1)
+Check("a path fragment is found", Cards.Page("src/app.ahk", "all", 0, 100).Length, 1)
+Check("an email-like token is found", Cards.Page("a-b_c@example.com", "all", 0, 100).Length, 1)
+Check("a bracketed phrase is found", Cards.Page("bug-report: src/app.ahk", "all", 0, 100).Length, 1)
+Check("the punctuated count agrees with the page", Cards.SearchCount("bug-report", "all"), 1)
+Check("an operator-only query matches nothing", Cards.Page("- : ()", "all", 0, 100).Length, 0)
+Cards.Delete(p1)
+
 ; SearchCount must agree with the rows it describes (same WHERE clause).
 for q in ["alpha", "beta", "mspaint", "zzzznotpresent", ""] {
     Check("count matches page for [" q "]", Cards.SearchCount(q, "all"), Cards.Page(q, "all", 0, 1000).Length)
