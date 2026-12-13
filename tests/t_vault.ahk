@@ -197,6 +197,54 @@ CheckTrue("a 6 digit PIN also warns", Vault.PinWarning("123456") != "")
 Check("a long passphrase has no warning", Vault.PinWarning("correct horse battery staple"), "")
 CheckTrue("an empty PIN is called unprotected", InStr(Vault.PinWarning(""), "unprotected") > 0)
 
+; ------------------------------------------------------- binary sealing
+; A SQLite image (and a PNG) is bytes, not text: null bytes appear throughout,
+; and turning it into a string on the way in or out would silently truncate it
+; at the first one. SealBytes/UnsealBytes is the path the encrypted store uses,
+; so the round trip and the tamper check are proven here on bytes that contain
+; NULs on purpose.
+Vault.iterations := 20000   ; the KDF cost is not what this section tests
+pbin := tmp("b.vlt")
+cleanup(pbin)
+sbin := Vault.Create(pbin, "binary pin 123")
+try {
+    ; 4 KB of every byte value including 0x00, which is what a database page
+    ; looks like and what a string round trip would destroy.
+    raw := Buffer(4096, 0)
+    Loop 4096
+        NumPut("UChar", Mod(A_Index * 37, 256), raw, A_Index - 1)
+    rawLen := 4096
+    rec := Vault.SealBytes(sbin, "db-image", raw, rawLen)
+    back := Vault.UnsealBytes(sbin, rec)
+    Check("binary length survives the round trip", back.len, rawLen)
+    same := true
+    Loop rawLen
+        if (NumGet(raw, A_Index - 1, "UChar") != NumGet(back.buf, A_Index - 1, "UChar")) {
+            same := false
+            break
+        }
+    CheckTrue("every byte survives, including embedded nulls", same)
+    Check("the record keeps its name", back.name, "db-image")
+
+    ; Seal() is the TEXT path: it converts through UTF-8, which stops at the
+    ; first NUL. That is correct for text and is exactly why a database image
+    ; must not go through it. The test records the limit rather than hiding it.
+    rec2 := Vault.Seal(sbin, "n1", "before" Chr(0) "after")
+    Check("Seal is a text path and stops at an embedded null",
+        Vault.Unseal(sbin, rec2).text, "before")
+
+    ; Tampering with one ciphertext byte must be rejected, not returned as
+    ; different bytes: GCM authentication is the reason the store can trust a
+    ; file it did not just write.
+    t := CloneBuf(rec)
+    NumPut("UChar", (NumGet(t, 30, "UChar") ~= 0) ? 1 : 0, t, 30)
+    Throws("a changed ciphertext byte fails authentication", (*) => Vault.UnsealBytes(sbin, t))
+} finally {
+    Vault.Lock(sbin)
+}
+for f in [pbin]
+    cleanup(f)
+
 ; ------------------------------------------------------------- cleanup
 Vault.iterations := 200000
 for f in [p1, p2, pa, p3]

@@ -176,16 +176,27 @@ class Vault {
     ; without decrypting everything; the content is not.
     static Seal(session, name, plaintext) {
         Vault._RequireUnlocked(session)
-        nonce := Buffer(Vault.nonceLen, 0)
-        Vault._Random(nonce)
-        tag := Buffer(Vault.tagLen, 0)
         pbuf := Buffer(StrPut(plaintext, "UTF-8"), 0)
         plen := StrPut(plaintext, "UTF-8") - 1
         StrPut(plaintext, pbuf, "UTF-8")
+        return Vault.SealBytes(session, name, pbuf, plen)
+    }
+
+    ; Encrypts a binary value: a SQLite image, a PNG, any bytes that are not
+    ; text and must not be turned into a string on the way in or out. Seal() is
+    ; this function with a UTF-8 conversion in front of it, so there is one
+    ; record layout and one decryption path to reason about.
+    static SealBytes(session, name, buf, len) {
+        Vault._RequireUnlocked(session)
+        if !IsObject(buf)
+            throw Error("SealBytes needs a Buffer")
+        nonce := Buffer(Vault.nonceLen, 0)
+        Vault._Random(nonce)
+        tag := Buffer(Vault.tagLen, 0)
         ; GCM is a stream mode: ciphertext is exactly as long as the plaintext.
-        cbuf := Buffer(Max(plen, 1), 0)
+        cbuf := Buffer(Max(len, 1), 0)
         cLen := 0
-        st := Vault._Encrypt(session.key, pbuf, plen, nonce, tag, cbuf, &cLen)
+        st := Vault._Encrypt(session.key, buf, len, nonce, tag, cbuf, &cLen)
         if (st != 0)
             throw Error("Encryption failed (status " st ")")
         nameUtf := Buffer(StrPut(name, "UTF-8"), 0)
@@ -211,6 +222,15 @@ class Vault {
     ; Decrypts one record previously produced by Seal(). A wrong key or a changed
     ; byte throws instead of returning damaged text.
     static Unseal(session, record) {
+        r := Vault.UnsealBytes(session, record)
+        return {name: r.name, text: StrGet(r.buf.Ptr, "UTF-8")}
+    }
+
+    ; The binary form of Unseal: same record layout, same check, but the plaintext
+    ; comes back as a Buffer with its length, not as a string. A SQLite image
+    ; contains NUL bytes throughout, so turning it into a string would silently
+    ; cut it at the first one.
+    static UnsealBytes(session, record) {
         Vault._RequireUnlocked(session)
         buf := record
         if !IsObject(buf)
@@ -243,7 +263,7 @@ class Vault {
         st := Vault._Decrypt(session.key, cbuf, ctLen, nonce, tag, pbuf, &pLen)
         if (st != 0)
             throw Error("Wrong PIN or damaged record: authentication failed (status " st ")")
-        return {name: name, text: StrGet(pbuf.Ptr, "UTF-8")}
+        return {name: name, buf: pbuf, len: pLen}
     }
 
     ; ------------------------------------------------------------- whole file
