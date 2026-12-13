@@ -263,6 +263,14 @@ Picker._OnFilterChanged()
 Sleep(60)
 Check("Any time restores everything", Picker.total, Cards.Counts().total)
 
+; ------------------------------------------------------------ status wording
+; The line under the list must not claim a filter is hiding things when the
+; history is simply empty. Checked as a pure function so it needs no window.
+Check("an empty unfiltered history says there is none", Picker.StatusText(0, 0, false), "No history yet")
+Check("an empty filtered list says nothing matches", Picker.StatusText(0, 0, true), "No items match")
+Check("a full single page reports the total", Picker.StatusText(12, 12, false), "12 items")
+Check("a partial page reports both numbers", Picker.StatusText(200, 5000, false), "200 of 5000 shown")
+
 ; --------------------------------------------------------------- auto-lock
 ; The window owns no vault key in this test, so the callback only records that it
 ; fired. The idle question itself is exercised with explicit ticks: the system's

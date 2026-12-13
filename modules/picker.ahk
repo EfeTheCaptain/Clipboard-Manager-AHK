@@ -326,13 +326,22 @@ class Picker {
     static _UpdateChrome() {
         counts := Cards.Counts()
         Picker._SetTabTitles(counts)
-        shown := Picker.loaded
-        s := Format("{} of {} shown", shown, Picker.total)
-        if (Picker.total > 0 && shown >= Picker.total)
-            s := Format("{} items", Picker.total)
-        if (Picker.total = 0)
-            s := "No items match"
-        Picker.status.SetText(s)
+        filtered := (Trim(Picker.search.Value) != "")
+            || (Picker.kind != "all")
+            || (Picker.sinceUs > 0)
+        Picker.status.SetText(Picker.StatusText(Picker.loaded, Picker.total, filtered))
+    }
+
+    ; The one line under the list. A pure function so the wording can be checked
+    ; without a window: "No items match" is only true when something is filtering.
+    ; A fresh empty history has nothing to match, and saying "match" would send
+    ; the owner looking for a filter they never set.
+    static StatusText(shown, total, filtered) {
+        if (total = 0)
+            return filtered ? "No items match" : "No history yet"
+        if (shown >= total)
+            return Format("{} items", total)
+        return Format("{} of {} shown", shown, total)
     }
 
     ; Tab titles carry their counts, which the spec asks for. The Tab3 control
