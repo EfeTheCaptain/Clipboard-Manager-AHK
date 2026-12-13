@@ -39,6 +39,7 @@
 #Include %A_ScriptDir%\modules\utils.ahk
 #Include %A_ScriptDir%\modules\settings.ahk
 #Include %A_ScriptDir%\modules\product.ahk
+#Include %A_ScriptDir%\modules\picture.ahk
 #Include %A_ScriptDir%\modules\capture.ahk
 #Include %A_ScriptDir%\modules\picker.ahk
 #Include %A_ScriptDir%\modules\recall.ahk
@@ -363,11 +364,12 @@ StoreFailureText(opened) {
 if decide.capture {
     Capture.Init(FormatTime(, "yyyyMMdd_HHmmss"))
     Capture.StoreWith(CaptureProductText)
+    Capture.StoreImageWith(CaptureProductImage)
 }
 
 ; Replaces the stage 0 text path with the product one: kind detection and the
-; card columns. Never shows a dialog from a clipboard callback â€” that would halt
-; capture mid-copy. It does not swallow the failure either: the exception goes
+; card columns. Never shows a dialog from a clipboard callback (that would halt
+; capture mid-copy). It does not swallow the failure either: the exception goes
 ; back to StoreCapturedText, which turns it into "capture_store_error" so the log
 ; says a copy was lost instead of claiming it was stored.
 CaptureProductText(text) {
@@ -375,6 +377,58 @@ CaptureProductText(text) {
     if (usingVault && r.id)
         SecureStore.MarkDirty()
     return r
+}
+
+; The picture path. A clipboard picture is converted to the one canonical PNG
+; form (modules/picture.ahk), then its bytes are written and only then is the
+; card added. The bytes go to a plaintext PNG file, or, in vault mode, to a
+; sealed sidecar; either way $ref is what the card stores and what pick-out
+; later reads. A picture that fails to convert or write is logged as a status,
+; never shown as a card that points at nothing.
+CaptureProductImage(buf, len, format) {
+    conv := Picture.FromClipboard(buf, len, "")
+    if !conv.ok
+        throw Error("picture conversion refused: " conv.reason)
+    fp := Picture.Fingerprint(conv.png, conv.len)
+    noteMb := load.values.Has("image_note_mb") ? load.values["image_note_mb"] : 10
+    r := Product.IntakeImage(fp, conv.png, conv.len, conv.width, conv.height,
+        "", "", noteMb, SavePicture)
+    if (r.id && usingVault && !r.note)
+        SecureStore.MarkDirty()
+    return r
+}
+
+; Writes a picture's PNG bytes and returns {ok, ref}. In vault mode the bytes are
+; sealed into the store's sidecar and ref is the fingerprint id; otherwise they
+; are written as a PNG into the configured images folder and ref is its path.
+; The images folder is created if missing; a failure is returned, not thrown, so
+; IntakeImage can refuse the card instead of leaving a dangling row.
+SavePicture(png, len, fp := "") {
+    if usingVault {
+        try {
+            b := SecureStore.PutBlob(png, len)
+            return {ok: true, ref: "vault:" b.id}
+        } catch as e {
+            return {ok: false, ref: "", reason: e.Message}
+        }
+    }
+    folder := load.values.Has("images_folder") ? load.values["images_folder"] : "ClipboardImages"
+    if !RegExMatch(folder, "^(?:[A-Za-z]:\\|\\\\|/)")
+        folder := A_ScriptDir . "\" folder
+    try {
+        if !DirExist(folder)
+            DirCreate(folder)
+        name := FormatTime(, "yyyy-MM-dd_HHmmss") "_" Format("{:08x}", DllCall("kernel32.dll\GetCurrentProcessId", "UInt")) ".png"
+        path := folder . "\" . name
+        f := FileOpen(path, "w", "UTF-8-RAW")
+        if !f
+            return {ok: false, ref: "", reason: "cannot create " path}
+        try f.RawWrite(png, len)
+        finally f.Close()
+        return {ok: true, ref: path}
+    } catch as e {
+        return {ok: false, ref: "", reason: e.Message}
+    }
 }
 
 OnExit(Shutdown)

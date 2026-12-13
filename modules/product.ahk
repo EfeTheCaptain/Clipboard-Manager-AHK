@@ -186,6 +186,34 @@ class Product {
         return {status: r.status, id: r.id, kind: kind}
     }
 
+    ; Stores one already-captured picture. The bytes have already been converted
+    ; to the canonical PNG form by modules/picture.ahk, and $fp is that PNG's
+    ; fingerprint, so the expensive hash is not repeated here. This layer applies
+    ; the spec's size rule (§3): a picture over image_note_mb is not saved and
+    ; becomes an "image note" row carrying no path; anything else is handed to
+    ; $saveFn, which writes the bytes (a plaintext PNG file, or a sealed sidecar)
+    ; and returns {ok, ref}. The card is written only after the bytes are safely
+    ; stored, so a row never points at a picture that was not written.
+    ;
+    ; $saveFn is the seam: tests pass a stub, the product passes the real writer.
+    ; Returns {status, id, kind, note, bytes}. "note" is true when it was too big.
+    static IntakeImage(fp, png, len, width, height, sourceApp, sourceTitle, noteMb, saveFn) {
+        if !IsObject(png) || len <= 0 || fp = ""
+            return {status: "skipped_image_empty", id: 0, kind: "image", note: false, bytes: 0}
+        note := (noteMb > 0 && (len / 1024 / 1024) > noteMb)
+        if note {
+            ; Over the limit: a note row, no path, no bytes written. Size and
+            ; dimensions still let the owner find it by app and time.
+            r := Cards.AddImage(fp, width, height, len, "", sourceApp, sourceTitle)
+            return {status: r.status, id: r.id, kind: "image", note: true, bytes: 0}
+        }
+        saved := saveFn.Call(png, len, fp)
+        if !(IsObject(saved) && saved.ok)
+            return {status: "image_save_failed", id: 0, kind: "image", note: false, bytes: 0}
+        r := Cards.AddImage(fp, width, height, len, saved.ref, sourceApp, sourceTitle)
+        return {status: r.status, id: r.id, kind: "image", note: false, bytes: len}
+    }
+
     ; Checks a database path before it is opened. Returns {ok, reason, path}.
     ;
     ; A missing file is only acceptable when the caller says it may create one

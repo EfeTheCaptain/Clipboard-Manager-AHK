@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_product.ahk
@@ -26,7 +26,11 @@ if FileExist(g_out)
 
 OnError(TestError)
 TestError(e, mode) {
-    FileAppend("ONERROR " e.Message " @" e.Line "`n", g_out, "UTF-8")
+    ; database.ahk throws plain strings in places, not Error objects, so this
+    ; reporter must not assume .Message exists or it hides the real failure.
+    msg := (IsObject(e) && e.HasProp("Message")) ? e.Message : String(e)
+    line := (IsObject(e) && e.HasProp("Line")) ? e.Line : 0
+    FileAppend("ONERROR " msg " @" line "`n", g_out, "UTF-8")
     ExitApp(9)
 }
 
@@ -312,7 +316,64 @@ dBad := Product.Decide(Map("values", Map(), "problems", ["No settings file."]), 
 b := Product.Banner(dBad, "armed.flag")
 CheckTrue("a problem reaches the banner", InStr(JoinAll(b), "! No settings file.") > 0)
 
+; ------------------------------------------------------------ picture intake
+; IntakeImage applies the size rule and writes bytes before the card exists.
+; The save functions here are stubs: no file, no sidecar, no real bytes. The
+; database was closed above, so a fresh disposable one is opened for this part.
+pdb := A_ScriptDir . "\_product_picture.db"
+for f in [pdb, pdb "-wal", pdb "-shm"]
+    if FileExist(f)
+        FileDelete(f)
+SQLiteTest.Init(pdb)
+Cards.EnsureSchema()
+savedCalls := 0
+SaveOk(png, len, fp) {
+    global savedCalls
+    savedCalls++
+    return {ok: true, ref: "synthetic/pic.png"}
+}
+SaveFail(png, len, fp) {
+    return {ok: false, ref: ""}
+}
+png := Buffer(64, 0)
+NumPut("UChar", 0x89, png, 0)
+
+; Under the limit: bytes stored first, then the card points at them.
+r := Product.IntakeImage("pic-fp-0001", png, png.Size, 640, 480, "Paint.exe", "Untitled", 10, SaveOk)
+Check("a small picture is inserted", r.status, "inserted")
+Check("a small picture is not a note", r.note, false)
+Check("a small picture reports its stored byte count", r.bytes, png.Size)
+Check("a small picture called the writer once", savedCalls, 1)
+Check("a small picture is labelled an image", Cards.Full(r.id)["kind"], "image")
+Check("a small picture keeps the writer's path", Cards.Full(r.id)["image_path"], "synthetic/pic.png")
+Check("a small picture keeps its width", Cards.Full(r.id)["image_w"], 640)
+
+; Over the limit: a note row, no writer call, no path, no bytes.
+before := savedCalls
+r := Product.IntakeImage("pic-fp-0002", png, 11 * 1024 * 1024, 4000, 3000, "Paint.exe", "Huge", 10, SaveOk)
+Check("an oversized picture is stored as a note", r.note, true)
+Check("an oversized picture writes no bytes", r.bytes, 0)
+Check("an oversized picture did not call the writer", savedCalls, before)
+Check("an oversized note has no path", Cards.Full(r.id)["image_path"], "")
+Check("an oversized note is still an image", Cards.Full(r.id)["kind"], "image")
+
+; A writer failure must not create a card that points at nothing.
+beforeTotal := Cards.Counts().total
+r := Product.IntakeImage("pic-fp-0003", png, png.Size, 10, 10, "Paint.exe", "T", 10, SaveFail)
+Check("a failed write is named", r.status, "image_save_failed")
+Check("a failed write creates no card", Cards.Counts().total, beforeTotal)
+
+; Empty input is refused before the writer is asked.
+savedCalls := 0
+r := Product.IntakeImage("", png, png.Size, 10, 10, "P", "T", 10, SaveOk)
+Check("an empty fingerprint is refused", r.status, "skipped_image_empty")
+Check("an empty picture never reaches the writer", savedCalls, 0)
+
 ; -------------------------------------------------------------- cleanup
+SQLiteTest.Close()
+for f in [pdb, pdb "-wal", pdb "-shm"]
+    if FileExist(f)
+        FileDelete(f)
 if FileExist(flag)
     FileDelete(flag)
 if FileExist(scratch)

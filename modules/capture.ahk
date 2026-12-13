@@ -84,6 +84,30 @@ class Capture {
         }
     }
 
+    ; The picture counterpart. $imageFn is the product's picture writer; with
+    ; nothing set, the picture is counted as skipped rather than silently stored
+    ; as text. Only the fixed status token is returned, never picture bytes.
+    static imageFn := 0
+
+    static StoreImageWith(fn) {
+        Capture.imageFn := fn
+    }
+
+    static StoreCapturedImage(buf, len, format := 0) {
+        if !IsObject(buf) || len <= 0
+            return "capture_skipped_image_empty"
+        if !SQLiteTest.db
+            return "capture_skipped_no_db"
+        if !Capture.imageFn
+            return "capture_skipped_image_no_writer"
+        try {
+            Capture.imageFn.Call(buf, len, format)
+            return "capture_stored_image"
+        } catch {
+            return "capture_store_image_error"
+        }
+    }
+
     ; Queue one clipboard job. Only the queue push and the pending-state
     ; decision are Critical; the worker's clipboard read and database write run
     ; outside any Critical section. A job arriving after Shutdown is refused:
@@ -365,6 +389,16 @@ class Capture {
         ; capture. Only this fixed status token is logged, never the text.
         if (textContent != "")
             flags.Push(Capture.StoreCapturedText(textContent))
+
+        ; A picture is stored only when there was no text (spec §3 rule 1: a
+        ; picture with text is the text). Same no-throw rule: a failure is a
+        ; status flag, never a dialog that would halt capture.
+        if (hasImage && textContent = "") {
+            if IsObject(imageData) && imageData.Size > 0
+                flags.Push(Capture.StoreCapturedImage(imageData, imageData.Size, imageFmt))
+            else
+                flags.Push("capture_skipped_image_unread")
+        }
 
         ; Re-check sequence number (catch-up)
         newSeq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
