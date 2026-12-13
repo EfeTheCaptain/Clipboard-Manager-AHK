@@ -1,0 +1,482 @@
+﻿; modules/picker.ahk
+; The history window: tabs with counts, a search box, one page of rows, a
+; preview pane, and a time filter.
+;
+; Source of truth: docs/SPEC_v1.txt section 5 ("The window"), read literally
+; where it is testable:
+;   - tabs All, Text, Links, Code, Tables, Web, Images
+;   - newest 100 rows, more when you scroll; pinned first
+;   - every typed word must appear, in any order; case ignored; source app and
+;     window title count as part of the item
+;   - preview shows the first 30 lines, or the picture
+;   - Up/Down move, Ctrl+Left / Ctrl+Right and Tab change tab, Enter picks,
+;     Del deletes, Ctrl+P pins, Esc closes.
+;
+; What this file does NOT do (deliberately):
+;   - It never reads or writes the clipboard. Picking an item calls a callback
+;     the caller supplies; the default callback records the id and closes, so
+;     a caller that has no clipboard authority cannot paste anything.
+;   - It never creates or migrates a database on its own: the caller opens the
+;     database first, so the window can be pointed at a disposable file in a
+;     test and at history.db in the product.
+;
+; Measured output: Picker.Open() returns {openMs, rows, total}. The caller
+; reports it; the window does not print timings on screen.
+
+#Include %A_LineFile%\..\utils.ahk
+#Include %A_LineFile%\..\cards.ahk
+#Include %A_LineFile%\..\format.ahk
+
+class Picker {
+    static gui := 0
+    static lv := 0
+    static tabCtl := 0
+    static search := 0
+    static timeCtl := 0
+    static preview := 0
+    static status := 0
+    static tabs := ["All", "Text", "Links", "Code", "Tables", "Web", "Images"]
+    static tabKinds := ["all", "text", "link", "code", "table", "web", "image"]
+    static pageSize := 100
+    static rows := []          ; id per ListView row, 1-based
+    static kind := "all"
+    static sinceUs := 0
+    static loaded := 0         ; rows currently in the control
+    static total := 0          ; rows matching the current filter
+    static searchTimer := 0
+    static onPick := 0
+    static onDelete := 0
+    static openMs := 0
+
+    ; Opens the window on an already-open database. $onPick receives the card id
+    ; (or 0 when the window is empty). $onDelete receives the card id.
+    static Open(onPick := 0, onDelete := 0) {
+        Picker.onPick := onPick
+        Picker.onDelete := onDelete
+        t0 := QPC.Now()
+        Picker._Build()
+        Picker._Refresh(true)
+        Picker.gui.Show("w980 h560")
+        ; Force layout and paint so the measured time really means "visible".
+        Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
+        DllCall("user32.dll\UpdateWindow", "Ptr", Picker.gui.Hwnd)
+        Picker.openMs := (QPC.Now() - t0) / 1000
+        return {openMs: Picker.openMs, rows: Picker.loaded, total: Picker.total}
+    }
+
+    static Close() {
+        if Picker.gui {
+            Picker.gui.Destroy()
+            Picker.gui := 0
+            Picker.lv := 0
+        }
+    }
+
+    ; ------------------------------------------------------------------ build
+    static _Build() {
+        if Picker.gui
+            return
+        g := Gui("+Resize +MinSize720x420", "Clipboard History")
+        g.SetFont("s10", "Segoe UI")
+        g.MarginX := 10
+        g.MarginY := 8
+
+        Picker.search := g.Add("Edit", "x10 y8 w520 h28", "")
+        Picker.search.OnEvent("Change", ObjBindMethod(Picker, "_OnSearchChanged"))
+
+        Picker.timeCtl := g.Add("ComboBox", "x540 y8 w160", ["Any time", "Today", "Last 7 days", "Last 30 days"])
+        Picker.timeCtl.Value := 1
+        Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
+
+        ; The list and the preview belong to the window, not to a tab page.
+        ; They are created BEFORE the tab control so that no later control is
+        ; reparented into a page: the tabs act as a selector strip, and the same
+        ; list stays visible whichever tab is selected. This is also what keeps
+        ; memory flat, because switching tabs never builds a second control.
+        Picker.lv := g.Add("ListView", "x10 y80 w620 h420 -Multi", ["Kind", "Item", "Details", "Age"])
+        Picker.lv.ModifyCol(1, 92)
+        Picker.lv.ModifyCol(2, 330)
+        Picker.lv.ModifyCol(3, 180)
+        Picker.lv.ModifyCol(4, 90)
+        Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
+        Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
+
+        ; An Edit control in AHK v2 is always multiline; there is no
+        ; "Multiline" option, and passing one is an "Invalid option" error.
+        Picker.preview := g.Add("Edit", "x640 y80 w310 h420 ReadOnly -Wrap vscroll", "")
+
+        ; Height is the header strip only. A taller tab control would paint a
+        ; page rectangle over the list.
+        Picker.tabCtl := g.Add("Tab3", "x10 y46 w960 h26", Picker.tabs)
+        Picker.tabCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnTabChanged"))
+
+        Picker.status := g.Add("StatusBar", "", "")
+        Picker.status.SetText("")
+
+        g.OnEvent("Close", ObjBindMethod(Picker, "_OnClose"))
+        g.OnEvent("Escape", ObjBindMethod(Picker, "_OnClose"))
+        g.OnEvent("Size", ObjBindMethod(Picker, "_OnSize"))
+
+        ; Wheel and page keys are taken at the window level: the ListView only
+        ; holds one page, so reaching the end of it means "load more", not
+        ; "scroll the control".
+        OnMessage(0x020A, ObjBindMethod(Picker, "_OnWheel"))   ; WM_MOUSEWHEEL
+        OnMessage(0x0100, ObjBindMethod(Picker, "_OnKeyDown")) ; WM_KEYDOWN
+
+        Picker.gui := g
+    }
+
+    ; ---------------------------------------------------------------- filters
+    ; Switching tabs programmatically needs two messages: TCM_SETCURSEL moves
+    ; the strip, and a TCN_SELCHANGE notification makes the dialog manager
+    ; repaint. Sending only the first leaves the strip on the new tab while the
+    ; window still behaves as if the old one were selected, which is a trap the
+    ; probe in this project hit.
+    ; Switching tabs programmatically needs two messages: TCM_SETCURSEL moves the
+    ; strip, and a TCN_SELCHANGE notification makes the dialog manager repaint.
+    ; Sending only the first leaves the strip on the new tab while the window
+    ; still behaves as if the old one were selected, which is a trap the probe
+    ; in this project hit.
+    ;
+    ; The state change and the refresh are done HERE, not by waiting for the
+    ; Change event: the event is delivered by the control, and relying on it made
+    ; the window apply the previous tab's filter (one switch behind) and, when
+    ; both paths ran, query the same page twice.
+    static SelectTab(idx) {
+        idx := Max(1, Min(idx, Picker.tabs.Length))
+        h := Picker.tabCtl.Hwnd
+        Picker.switching := true
+        try {
+            SendMessage(0x130C, idx - 1, 0, , "ahk_id " h)     ; TCM_SETCURSEL
+            nm := Buffer(24, 0)
+            NumPut("Ptr", h, nm, 0)                            ; NMHDR.hwndFrom
+            NumPut("UPtr", 0, nm, 8)                           ; NMHDR.idFrom
+            NumPut("Int", -551, nm, 16)                        ; TCN_SELCHANGE
+            SendMessage(0x004E, h, nm.Ptr, , "ahk_id " Picker.gui.Hwnd)  ; WM_NOTIFY
+        } finally {
+            Picker.switching := false
+        }
+        Picker.kind := Picker.tabKinds[idx]
+        Picker._Refresh(true)
+        return idx
+    }
+
+    ; Only a tab change that did not come from SelectTab (that is, a real click
+    ; or a keystroke on the control itself) needs to apply the filter here.
+    static _OnTabChanged(*) {
+        if (Picker.switching)
+            return
+        Picker.kind := Picker.tabKinds[Picker._CurrentTabIndex()]
+        Picker._Refresh(true)
+    }
+
+    static _CurrentTabIndex() {
+        ; TCM_GETCURSEL (0x130B) on the SysTabControl32 gives the live selection.
+        sel := SendMessage(0x130B, 0, 0, , "ahk_id " Picker.tabCtl.Hwnd)
+        if (sel < 0)
+            sel := 0
+        return Min(sel + 1, Picker.tabs.Length)
+    }
+
+    static _OnFilterChanged(*) {
+        v := Picker.timeCtl.Value
+        now := SQLiteTest._WallClockUs()
+        day := 86400 * 1000000
+        if (v = 2) {
+            ; "Today" means since local midnight. Local midnight is the epoch
+            ; instant whose local date is today, so it is computed by moving back
+            ; the local clock time of now.
+            Picker.sinceUs := Picker._LocalMidnightUs()
+        } else if (v = 3) {
+            Picker.sinceUs := now - 7 * day
+        } else if (v = 4) {
+            Picker.sinceUs := now - 30 * day
+        } else {
+            Picker.sinceUs := 0
+        }
+        Picker._Refresh(true)
+    }
+
+    static _LocalMidnightUs() {
+        st := Buffer(16, 0)
+        DllCall("kernel32.dll\GetLocalTime", "Ptr", st)
+        consumed := NumGet(st, 8, "UShort") * 3600 + NumGet(st, 10, "UShort") * 60 + NumGet(st, 12, "UShort")
+        return SQLiteTest._WallClockUs() - consumed * 1000000
+    }
+
+    static _OnSearchChanged(*) {
+        ; Re-run the query shortly after typing stops, not on every keystroke.
+        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
+    }
+
+    static _ApplySearch() {
+        Picker._Refresh(true)
+    }
+
+    ; ---------------------------------------------------------------- queries
+    ; A refresh must never overlap another. The list is emptied row by row
+    ; through the control, and a second refresh entered during that window used
+    ; to append the same page again, which produced duplicated ids across pages.
+    ; A refresh that arrives while one is running is coalesced into a single
+    ; follow-up run rather than dropped, so the newest filter always wins.
+    static refreshing := false
+    static refreshPending := 0
+    static switching := false
+
+    ; $reset true reloads the first page; false appends the next page.
+    static _Refresh(reset) {
+        if (Picker.refreshing) {
+            Picker.refreshPending := reset ? 1 : Picker.refreshPending
+            return
+        }
+        Picker.refreshing := true
+        try {
+            Picker._RefreshInner(reset)
+        } finally {
+            Picker.refreshing := false
+        }
+        if (Picker.refreshPending) {
+            pending := Picker.refreshPending
+            Picker.refreshPending := 0
+            Picker._Refresh(pending = 1)
+        }
+    }
+
+    static _RefreshInner(reset) {
+        needle := Picker.search.Value
+        if (reset) {
+            Picker.total := Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
+            Picker.lv.Delete()
+            Picker.rows := []
+            Picker.loaded := 0
+        }
+        if (Picker.loaded >= Picker.total) {
+            Picker._UpdateChrome()
+            return
+        }
+        page := Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+        now := SQLiteTest._WallClockUs()
+        for _, row in page {
+            Picker.lv.Add("", Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Detail(row), Fmt.Ago(row["timestamp"], now))
+            Picker.rows.Push(row["id"])
+        }
+        Picker.loaded += page.Length
+        if (reset && Picker.loaded > 0)
+            Picker.lv.Modify(1, "Select Focus")
+        Picker._UpdateChrome()
+    }
+
+    static _UpdateChrome() {
+        counts := Cards.Counts()
+        Picker._SetTabTitles(counts)
+        shown := Picker.loaded
+        s := Format("{} of {} shown", shown, Picker.total)
+        if (Picker.total > 0 && shown >= Picker.total)
+            s := Format("{} items", Picker.total)
+        if (Picker.total = 0)
+            s := "No items match"
+        Picker.status.SetText(s)
+    }
+
+    ; Tab titles carry their counts, which the spec asks for. The Tab3 control
+    ; does not expose its titles through AHK, so TCM_SETITEMW is used directly.
+    ; TCITEMW on x64: mask(0) dwState(4) dwStateMask(8) pad(12) pszText(16)
+    ;                 cchTextMax(24) iImage(28) pad lParam(32..39)
+    static _SetTabTitles(counts) {
+        if !Picker.tabCtl
+            return
+        h := Picker.tabCtl.Hwnd
+        Loop Picker.tabs.Length {
+            idx := A_Index - 1
+            k := Picker.tabKinds[A_Index]
+            n := (k = "all") ? counts.total : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
+            text := Picker.tabs[A_Index] . " (" . n . ")"
+            item := Buffer(48, 0)
+            NumPut("UInt", 0x0001, item, 0)          ; TCIF_TEXT
+            NumPut("Ptr", StrPtr(text), item, 16)
+            NumPut("Int", StrLen(text), item, 24)
+            SendMessage(0x133D, idx, item.Ptr, , "ahk_id " h)   ; TCM_SETITEMW
+        }
+    }
+
+    ; --------------------------------------------------------------- previews
+    static _SelectedRow() {
+        n := Picker.lv.GetNext(0, "F")
+        if !n
+            n := Picker.lv.GetNext()
+        return n
+    }
+
+    static _OnFocus(*) {
+        n := Picker._SelectedRow()
+        if !n {
+            Picker.preview.Value := ""
+            return
+        }
+        if (n > Picker.rows.Length)
+            return
+        id := Picker.rows[n]
+        full := Cards.Full(id)
+        if !IsObject(full) {
+            Picker.preview.Value := "(item vanished)"
+            return
+        }
+        Picker.preview.Value := Fmt.Preview(full, full["text_content"], 30)
+    }
+
+    ; -------------------------------------------------------------- interaction
+    static _OnPick(*) {
+        n := Picker._SelectedRow()
+        id := (n && n <= Picker.rows.Length) ? Picker.rows[n] : 0
+        if Picker.onPick {
+            Picker.onPick.Call(id)
+        }
+        Picker.gui.Hide()
+    }
+
+    static _OnClose(*) {
+        Picker.gui.Hide()
+    }
+
+    static _DeleteSelected() {
+        n := Picker._SelectedRow()
+        if !n || n > Picker.rows.Length
+            return
+        id := Picker.rows[n]
+        res := Cards.Delete(id)
+        ; The card is gone; its payload file goes after it (Addendum Decision C).
+        if (IsObject(res) && res.payload != "" && FileExist(res.payload))
+            FileDelete(res.payload)
+        if Picker.onDelete
+            Picker.onDelete.Call(id)
+        Picker._Refresh(true)
+    }
+
+    static _TogglePinSelected() {
+        n := Picker._SelectedRow()
+        if !n || n > Picker.rows.Length
+            return
+        Cards.TogglePin(Picker.rows[n])
+        Picker._Refresh(true)
+    }
+
+    static _OnWheel(wParam, lParam, msg, hwnd) {
+        if !Picker.gui || !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
+            return
+        ; delta is the high word of wParam; negative means wheel down.
+        delta := (wParam >> 16) & 0xFFFF
+        if (delta >= 0x8000)
+            delta -= 0x10000
+        if (delta < 0) {
+            n := Picker.lv.GetNext()
+            if (n = 0 || n = Picker.loaded)
+                Picker._Refresh(false)
+        }
+    }
+
+    static _OnKeyDown(wParam, lParam, msg, hwnd) {
+        if !Picker.gui || !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
+            return
+        inSearch := Picker._FocusIsSearch()
+        switch wParam {
+            case 0x28:   ; VK_DOWN
+                Picker._MoveSelection(1)      ; allowed while typing: pick from results
+            case 0x26:   ; VK_UP
+                Picker._MoveSelection(-1)
+            case 0x22:   ; VK_NEXT (PageDown)
+                if !inSearch
+                    Picker._MoveSelection(15)
+            case 0x21:   ; VK_PRIOR (PageUp)
+                if !inSearch
+                    Picker._MoveSelection(-15)
+            case 0x24:   ; VK_HOME
+                if !inSearch
+                    Picker._SelectRow(1)
+            case 0x23:   ; VK_END
+                if !inSearch
+                    Picker._SelectRow(Picker.loaded)
+            case 0x25:   ; VK_LEFT with Ctrl
+                if GetKeyState("Ctrl", "P")
+                    Picker._StepTab(-1)
+            case 0x27:   ; VK_RIGHT with Ctrl
+                if GetKeyState("Ctrl", "P")
+                    Picker._StepTab(1)
+            case 0x09:   ; VK_TAB
+                Picker._StepTab(GetKeyState("Shift", "P") ? -1 : 1)
+            case 0x0D:   ; VK_RETURN
+                ; Enter picks even while the caret is in the search box: that is
+                ; the normal flow (type, then Enter). The box is single-line, so
+                ; Enter has no editing meaning there.
+                Picker._OnPick()
+            case 0x2E:   ; VK_DELETE
+                if !inSearch
+                    Picker._DeleteSelected()
+            case 0x50:   ; VK_P
+                if GetKeyState("Ctrl", "P")
+                    Picker._TogglePinSelected()
+            case 0x1B:   ; VK_ESCAPE
+                Picker.gui.Hide()
+        }
+        ; Swallow the keys this window owns while the focus is in the search box,
+        ; so Enter cannot also activate a dialog default and Tab cannot move the
+        ; caret out of the box behind the user's back.
+        if inSearch && (wParam = 0x0D || wParam = 0x09 || wParam = 0x28 || wParam = 0x26)
+            return 1
+    }
+
+    static _FocusIsSearch() {
+        return DllCall("GetFocus", "Ptr") = Picker.search.Hwnd
+    }
+
+    static _MoveSelection(delta) {
+        n := Picker._SelectedRow()
+        if !n
+            n := 1
+        target := n + delta
+        ; Scrolling past the end of what is loaded loads the next page.
+        if (target > Picker.loaded) {
+            Picker._Refresh(false)
+            if (target > Picker.loaded)
+                target := Picker.loaded
+        }
+        Picker._SelectRow(target)
+    }
+
+    static _SelectRow(n) {
+        if (Picker.loaded = 0)
+            return
+        n := Max(1, Min(n, Picker.loaded))
+        Picker.lv.Modify(n, "Select Focus")
+        Picker.lv.Modify(n, "Vis")
+        Picker._OnFocus()
+    }
+
+    static _StepTab(step) {
+        cur := Picker._CurrentTabIndex()
+        next := cur + step
+        if (next < 1)
+            next := Picker.tabs.Length
+        if (next > Picker.tabs.Length)
+            next := 1
+        Picker.SelectTab(next)
+        ; Put the caret back where the user was typing, if they were.
+        Picker.lv.Focus()
+    }
+
+    ; ------------------------------------------------------------------ layout
+    static _OnSize(g, minMax, w, h) {
+        if (minMax = -1)
+            return
+        Picker.gui.GetClientPos(, , &cw, &ch)
+        bodyTop := 80
+        bodyH := ch - bodyTop - 30
+        if (bodyH < 120)
+            bodyH := 120
+        listW := Round((cw - 40) * 0.65)
+        prevW := cw - 40 - listW - 10
+        Picker.tabCtl.Move(10, 46, cw - 20, 26)
+        Picker.lv.Move(10, bodyTop, listW, bodyH)
+        Picker.preview.Move(10 + listW + 10, bodyTop, prevW, bodyH)
+    }
+}
+

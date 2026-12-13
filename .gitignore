@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # What this repository tracks
 # ============================================================
 # For now: documentation only. The decision log, the testing
@@ -55,6 +55,7 @@
 /tests/*.db-wal
 /tests/*.db-shm
 /tests/sqlite3.dll
+/tests/_scale_body.ahk
 
 # live clipboard history folders - never versioned
 *.db
@@ -63,3 +64,4 @@
 ClipboardImages/
 ClipboardText/
 Inbox/
+

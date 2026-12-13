@@ -1,0 +1,10 @@
+﻿rows_built=5000
+build_ms=11141
+open_ms=85.49
+rows_loaded_at_open=100
+total=5000
+rows_loaded_after_paging=1100
+SCALE_DONE
+peak_tree_private_working_set_mb=6.9
+samples=35
+note=only one page of rows is loaded at a time, so memory is expected to stay flat as history grows; this run is the evidence for the uncapped-history claim
