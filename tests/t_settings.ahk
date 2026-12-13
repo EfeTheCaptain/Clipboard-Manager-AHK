@@ -60,19 +60,19 @@ if FileExist(p)
     FileDelete(p)
 r := Settings.Load(p)
 Check("missing file yields the default hotkey", r.values["hotkey"], "#v")
-Check("missing file yields the default lock minutes", r.values["lock_minutes"], 10)
+Check("missing file yields the default lock minutes", r.values["lock_minutes"], 60)
 Check("missing file yields the default first rows", r.values["first_rows"], 100)
 Check("missing file is reported", r.problems.Length, 1)
 CheckTrue("the report names the path", InStr(r.problems[1], "none.ini") > 0)
 
 ; ------------------------------------------------------------- normal read
 p := tmp("ok.ini")
-WriteRaw(p, "; a comment`n[settings]`nhotkey = ^!c`nfirst_rows = 250`nignore_apps = Notepad.exe, Code.exe`nlock_minutes = 3`n")
+WriteRaw(p, "; a comment`n[settings]`nhotkey = ^!c`nfirst_rows = 250`nignore_apps = Notepad.exe, Code.exe`nlock_minutes = 150`n")
 r := Settings.Load(p)
 Check("a string key keeps its text", r.values["hotkey"], "^!c")
 Check("a number key is an integer", r.values["first_rows"], 250)
 Check("a comma list stays one string", r.values["ignore_apps"], "Notepad.exe, Code.exe")
-Check("lock minutes is read", r.values["lock_minutes"], 3)
+Check("lock minutes is read", r.values["lock_minutes"], 150)
 Check("an unmentioned key keeps its default", r.values["preview_lines"], 30)
 Check("a clean file reports no problems", r.problems.Length, 0)
 CheckTrue("numbers are typed, not text", Type(r.values["first_rows"]) = "Integer")
@@ -127,8 +127,37 @@ Check("the spec's image note default is 10 MB", Settings.defaults["image_note_mb
 Check("the spec's first rows default is 100", Settings.defaults["first_rows"], 100)
 Check("the spec's preview lines default is 30", Settings.defaults["preview_lines"], 30)
 Check("the spec's duplicate guard default is 1 second", Settings.defaults["duplicate_guard_seconds"], 1)
-Check("auto-lock defaults to 10 minutes", Settings.defaults["lock_minutes"], 10)
+Check("auto-lock defaults to one hour", Settings.defaults["lock_minutes"], 60)
 Check("no vault file by default", Settings.defaults["vault_file"], "")
+
+; -------------------------------------------------- the auto-lock choice set
+; The owner asked for five durations and a one hour default. A file that says
+; something else is reported and the default is used, rather than a silent
+; clamp: "locks after 7 minutes" was never agreed.
+Check("1 h is an accepted choice", Settings.IsLockChoice(60), true)
+Check("2.5 h is an accepted choice", Settings.IsLockChoice(150), true)
+Check("4 h is an accepted choice", Settings.IsLockChoice(240), true)
+Check("6 h is an accepted choice", Settings.IsLockChoice(360), true)
+Check("12 h is an accepted choice", Settings.IsLockChoice(720), true)
+Check("never is an accepted choice", Settings.IsLockChoice(0), true)
+Check("the old 10 minute prototype value is refused", Settings.IsLockChoice(10), false)
+Check("a 7 minute value is refused", Settings.IsLockChoice(7), false)
+Check("every accepted value is offered", Settings.lockChoices.Length, 6)
+Check("the choices are named in hours and never", Settings.LockChoicesText(), "1 h, 2.5 h, 4 h, 6 h, 12 h, never")
+Check("2.5 h is labelled exactly", Settings.LockLabel(150), "2.5 h")
+Check("never is labelled, not left blank", Settings.LockLabel(0), "never")
+
+p := tmp("lock.ini")
+WriteRaw(p, "lock_minutes = 7`n")
+r := Settings.Load(p)
+Check("an unagreed lock value falls back to one hour", r.values["lock_minutes"], 60)
+Check("the unagreed lock value is reported", r.problems.Length, 1)
+CheckTrue("the report lists the accepted values", InStr(r.problems[1], "1 h, 2.5 h, 4 h, 6 h, 12 h, never") > 0)
+
+WriteRaw(p, "lock_minutes = 0`n")
+r := Settings.Load(p)
+Check("never is honoured, not replaced by the default", r.values["lock_minutes"], 0)
+Check("choosing never is not reported as a problem", r.problems.Length, 0)
 
 ; --------------------------------------------------------------- idle rule
 m := 60 * 1000

@@ -20,6 +20,11 @@
 ;     can open it in Notepad. INI sections are accepted on read for compatibility
 ;     with the spec's "[settings]" shape but everything is written to one section.
 
+; LockChoicesText uses JoinLines. Include the dependency here rather than relying
+; on the caller: when it was missing, /validate raised a #Warn dialog and a test
+; looked hung instead of naming the real fault.
+#Include %A_LineFile%\..\utils.ahk
+
 class Settings {
     static section := "settings"
 
@@ -39,9 +44,26 @@ class Settings {
         "preview_lines", 30,
         "ignore_apps", "Photoshop.exe",
         "start_with_windows", 0,
-        "lock_minutes", 10,
+        "lock_minutes", 60,
         "vault_file", ""
     )
+
+    ; How long the window may sit idle before it locks, in minutes. The owner
+    ; asked for five choices and a one hour default; 0 is kept as the explicit
+    ; "never lock" opt-out. Any other number is refused at load with the list,
+    ; because "lock after 7 minutes" was never agreed and a silent clamp would
+    ; hide that the file says something the tool does not do.
+    static lockChoices := [60, 150, 240, 360, 720, 0]
+
+    ; Human wording for a choice, used by the report so the number is never the
+    ; only thing the owner sees.
+    static LockLabel(minutes) {
+        if (minutes <= 0)
+            return "never"
+        if (Mod(minutes, 60) = 0)
+            return (minutes // 60) . " h"
+        return (minutes / 60) . " h"
+    }
 
     ; ---------------------------------------------------------------- reading
     ; Returns {values: Map, problems: [string], path: string}. $values always has
@@ -96,8 +118,32 @@ class Settings {
                 continue
             }
             values[key] := parsed
+            ; lock_minutes has a closed set of agreed values, so it is checked
+            ; after parsing rather than in _Parse (which is type-only and shared).
+            if (key = "lock_minutes" && !Settings.IsLockChoice(parsed)) {
+                problems.Push(Format("lock_minutes = [{}] is not one of {}; using {} ({}).",
+                    val, Settings.LockChoicesText(), Settings.defaults["lock_minutes"],
+                    Settings.LockLabel(Settings.defaults["lock_minutes"])))
+                values[key] := Settings.defaults["lock_minutes"]
+            }
         }
         return {values: values, problems: problems, path: path}
+    }
+
+    static IsLockChoice(minutes) {
+        for m in Settings.lockChoices
+            if (m = minutes)
+                return true
+        return false
+    }
+
+    ; "1 h, 2.5 h, 4 h, 6 h, 12 h, never", built from the list so the message
+    ; cannot drift away from the values the tool actually accepts.
+    static LockChoicesText() {
+        parts := []
+        for m in Settings.lockChoices
+            parts.Push(m <= 0 ? "never" : Settings.LockLabel(m))
+        return JoinLines(parts, ", ")
     }
 
     ; A sentinel object, compared by reference: a string sentinel cannot work,
