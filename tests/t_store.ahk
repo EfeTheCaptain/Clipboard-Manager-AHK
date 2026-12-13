@@ -185,6 +185,16 @@ Check("the search index was serialized with the database",
     SQLiteTest.Query("SELECT COUNT(*) AS c FROM items_fts WHERE items_fts MATCH 'alpha'")[1]["c"], 1)
 back2 := SecureStore.GetBlob(blob.id)
 Check("the sidecar still opens with the same PIN", back2.len, payload.Size)
+
+; The UI lock keeps the derived key so capture can continue, but showing the
+; history again must still require the PIN. VerifyPin derives a second key and
+; authenticates the canary without replacing the live session.
+Check("the right PIN passes re-verification", SecureStore.VerifyPin(pin), true)
+Check("a wrong PIN fails re-verification", SecureStore.VerifyPin("wrong pin 000"), false)
+Check("an empty PIN fails re-verification", SecureStore.VerifyPin(""), false)
+CheckTrue("a failed re-verification leaves the store open", SecureStore.session != 0)
+Check("a failed re-verification leaves history readable by capture",
+    Cards.Counts().total, 2)
 SecureStore.Close(false)
 
 ; Wrong PIN: GCM cannot distinguish this from an authenticated-record change,

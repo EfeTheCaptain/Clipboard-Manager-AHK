@@ -22,14 +22,19 @@
 ; it is kept small enough to read in one sitting.
 ;
 ; Honest limits, stated here because this is the file the owner opens:
-;   - history.db is PLAINTEXT. modules/vault.ahk can seal an export with a PIN,
-;     but nothing in this path encrypts the live database.
+;   - history.db is PLAINTEXT unless vault_file is set in settings.ini. Setting it
+;     switches storage to modules/store.ahk: the database and its FTS index live
+;     on :memory: and are saved as a sealed image with PBKDF2 + AES-256-GCM.
+;   - the vault PIN is asked for at launch and never stored. The derived key stays
+;     in memory while the tool runs, because capture must keep working while the
+;     UI is locked, as agreed. An idle lock hides the window and asks for the PIN
+;     again to show it; it is not a claim that process memory was wiped.
 ;   - paste is not implemented as an automatic Ctrl+V here. Picking an item puts
 ;     its text on the clipboard; sending the keystroke is modules/paste.ahk's
 ;     decision and is not wired in this build. With paste unarmed, nothing is
 ;     placed at all.
-;   - images are shown and can be deleted, and cannot be put back on the
-;     clipboard yet (modules/recall.ahk refuses them by name).
+;   - images are stored on disk separately and are still refused by
+;     modules/recall.ahk when picked; displaying and placing them back is not done.
 
 #Include %A_ScriptDir%\modules\utils.ahk
 #Include %A_ScriptDir%\modules\settings.ahk
@@ -37,6 +42,7 @@
 #Include %A_ScriptDir%\modules\capture.ahk
 #Include %A_ScriptDir%\modules\picker.ahk
 #Include %A_ScriptDir%\modules\recall.ahk
+#Include %A_ScriptDir%\modules\store.ahk
 
 ; ------------------------------------------------------------------ own errors
 ; A clipboard tool that dies with a dialog is worse than one that logs and stops.
@@ -117,33 +123,93 @@ if !SingleInstance.TryAcquire() {
     ExitApp(0)
 }
 
-; ------------------------------------------------------------------ database
-; History is armed, so the first run is allowed to create an empty history.db.
-; That is the only creation this build does: an existing but empty file is a
-; damaged history and is refused, never repaired or replaced, because losing a
-; history is not something the owner should discover after the fact.
-check := Product.CheckDatabase(dbPath, decide.history)
-if !check.ok {
-    MsgBox("No history database to open (`" " check.reason "`")." "`n`n"
-        . "Expected: " dbPath "`n"
-        . "This build does not rename, repair or replace an existing history."
-        . "`n`nIf the file is empty or damaged, move it aside yourself and start again.",
-        "Clipboard", "Icon! T8")
-    SingleInstance.Release()
-    ExitApp(2)
+; -------------------------------------------------------------- database/store
+; Two storage shapes, chosen by vault_file in settings.ini:
+;   empty  - the plaintext history.db from earlier builds (unchanged);
+;   a path - the PIN-protected store in modules/store.ahk. Nothing is written to
+;            history.db in that mode, and the database lives on :memory:.
+; An existing store is always opened, never replaced by a new plaintext history.
+usingVault := (IsObject(decide.vault) && decide.vault.enabled)
+if usingVault {
+    ; A bare file name in settings.ini means "next to this script". Resolving it
+    ; here keeps a shortcut launch (whose working directory may differ) from
+    ; opening a different file than the one in the tool's own folder.
+    if !RegExMatch(decide.vault.file, "^(?:[A-Za-z]:\\|\\\\|/)")
+        decide.vault.file := A_ScriptDir . "\" . decide.vault.file
+    created := !FileExist(decide.vault.file)
+    pin := AskPin(created)
+    if (pin = "") {
+        MsgBox("A PIN is needed to open the encrypted history." "`n`n"
+            . "File: " decide.vault.file "`n`n"
+            . "Nothing was opened or changed.", "Clipboard", "Iconi T8")
+        SingleInstance.Release()
+        ExitApp(3)
+    }
+    if created {
+        allowed := Product.VaultCreateAllowed(decide, pin)
+        if !allowed.ok {
+            MsgBox("Refusing to create the encrypted history (" allowed.reason ").",
+                "Clipboard", "Icon! T8")
+            SingleInstance.Release()
+            ExitApp(3)
+        }
+    }
+    opened := SecureStore.Open(decide.vault.file, pin, created)
+    if !opened.ok {
+        pin := ""
+        MsgBox(StoreFailureText(opened), "Clipboard", "Icon! T8")
+        SingleInstance.Release()
+        ExitApp(2)
+    }
+    if created {
+        warning := Vault.PinWarning(pin)
+        LogStartup("created an empty encrypted history at " decide.vault.file)
+    }
+    pin := ""   ; the PIN is not kept; the vault session holds only the derived key
+    if (created && warning != "")
+        MsgBox("The encrypted history was created." "`n`n" warning, "Clipboard", "Icon! T20")
+} else {
+    ; History is armed, so the first run is allowed to create an empty history.db.
+    ; That is the only creation this build does: an existing but empty file is a
+    ; damaged history and is refused, never repaired or replaced, because losing a
+    ; history is not something the owner should discover after the fact.
+    check := Product.CheckDatabase(dbPath, decide.history)
+    if !check.ok {
+        MsgBox("No history database to open (`" " check.reason "`")." "`n`n"
+            . "Expected: " dbPath "`n"
+            . "This build does not rename, repair or replace an existing history."
+            . "`n`nIf the file is empty or damaged, move it aside yourself and start again.",
+            "Clipboard", "Icon! T8")
+        SingleInstance.Release()
+        ExitApp(2)
+    }
+    creating := (check.reason = "create_new")
+    ; Init's second parameter is "may create", not "this is new": false opens the
+    ; database READ-ONLY, which would break the schema step. The gate above already
+    ; decided whether creating is allowed, so this passes yes.
+    SQLiteTest.Init(dbPath, true)
+    Cards.EnsureSchema()
+    if creating
+        LogStartup("created an empty history at " dbPath)
 }
 
-creating := (check.reason = "create_new")
-; Init's second parameter is "may create", not "this is new": false opens the
-; database READ-ONLY, which would break the schema step. The gate above already
-; decided whether creating is allowed, so this passes yes.
-SQLiteTest.Init(dbPath, true)
-Cards.EnsureSchema()
-if creating {
+; A short PIN is allowed, because refusing one would push the owner to write it
+; on a note; it is not called secure. The warning is computed while the PIN still
+; exists (above) and shown once, at creation.
+
+; ------------------------------------------------------------ storage saving
+; A vault save is what makes a copy durable: it writes the sealed database image.
+; The store debounces a burst of copies and Close() flushes on exit, so the
+; newest copy is not lost. A failed save leaves the store dirty and is visible
+; through SecureStore.lastError; nothing here converts it to "stored".
+; The plaintext path needs no save: SQLite writes it directly.
+
+; One small helper for the log line, so both storage paths write the same shape.
+LogStartup(text) {
     try {
         if !DirExist(A_ScriptDir . "\logs")
             DirCreate(A_ScriptDir . "\logs")
-        FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") " created an empty history at " dbPath "`n",
+        FileAppend(FormatTime(, "yyyy-MM-dd HH:mm:ss") " " text "`n",
             A_ScriptDir . "\logs\startup.txt", "UTF-8")
     }
 }
@@ -171,13 +237,18 @@ OnPick(id) {
         return
     payload := Recall.Payload(id)
     res := Recall.Place(payload)
-    if res.placed
+    if res.placed {
         Recall.MarkUsed(id)
+        if usingVault
+            SecureStore.Save()   ; an explicit pick must be durable, not debounced
+    }
 }
 
 OnDelete(id) {
     ; Cards.Delete already ran inside the window; the file, if any, was removed
-    ; there too. Nothing to do, kept as an explicit seam for a log line later.
+    ; there too. The vault image has to be saved for the deletion to persist.
+    if usingVault
+        SecureStore.Save()
 }
 
 ; ------------------------------------------------------------------ the hotkey
@@ -195,25 +266,83 @@ try {
         "Clipboard", "Icon! T8")
 }
 
+; A vault session is unlocked at launch, so the first window does not ask twice.
+; Once an idle lock or an explicit hide has happened, showing the window requires
+; the PIN again even though capture may still hold the derived key in memory.
+uiUnlocked := true
+
 ShowWindow(*) {
     if Picker.gui
         Picker.gui.Hide()
+    global uiUnlocked
+    if (usingVault && !uiUnlocked) {
+        pin := AskPin(false)
+        if (pin = "")
+            return
+        if !SecureStore.VerifyPin(pin) {
+            pin := ""
+            MsgBox("That PIN does not open this history.", "Clipboard", "Icon! T8")
+            return
+        }
+        pin := ""
+        uiUnlocked := true
+    }
     lockMinutes := load.values.Has("lock_minutes") ? load.values["lock_minutes"] : 0
-    res := Picker.Open(OnPick, OnDelete, lockMinutes, DropKey)
+    Picker.Open(OnPick, OnDelete, lockMinutes, OnIdleLock)
 }
 
 ; --show opens the window immediately instead of waiting for the hotkey. It is
-; how the owner can check an armed copy without registering a global key, and
-; how a run can be started from a script without typing anything.
+; how the owner can check an armed copy without registering a global key.
 if HasArg("show")
     ShowWindow()
 
-; Called when the window locks itself after idleness. There is no live key in
-; this build (the database is plaintext), so this only records that it happened;
-; wiring the vault key here is the change that makes this line matter.
-DropKey() {
-    ; Intentionally empty until the vault is in the product path. Leaving it
-    ; empty is honest; pretending to drop a key that does not exist is not.
+; Called when the window hides itself after idleness. The agreed behavior keeps
+; capture running and may keep the key in memory; it does not keep the window
+; readable, so the next show asks for the PIN. For a plaintext database there is
+; no key to drop and no PIN to ask; the window simply hides.
+OnIdleLock() {
+    global uiUnlocked
+    uiUnlocked := false
+}
+
+; ------------------------------------------------------ PIN and failure wording
+; An InputBox, not a command-line PIN: a PIN passed as an argument would be
+; visible to every process on the machine through the command line. The answer
+; is never written anywhere; only the derived key survives, inside Vault.
+AskPin(creating) {
+    title := creating ? "Create the encrypted clipboard history"
+        : "Unlock the clipboard history"
+    prompt := creating
+        ? "Choose a PIN. It is the only way to open this history; there is no recovery."
+        : "Enter the PIN for the encrypted clipboard history."
+    try {
+        ; Password masks the PIN on screen; it is never written to a file or a
+        ; command line either. Hiding it from the screen is the only part a dialog
+        ; can do, and it is worth doing.
+        ib := InputBox(prompt, title, "w420 h150 Password", "")
+        if (ib.Result != "OK")
+            return ""
+        return ib.Value
+    } catch {
+        return ""
+    }
+}
+
+; The store already names its refusals. This turns them into sentences without
+; hiding which case happened, and never says a damaged or locked store opened.
+StoreFailureText(opened) {
+    reason := IsObject(opened) ? opened.reason : "unknown"
+    detail := (IsObject(opened) && opened.Has("detail")) ? opened.detail : ""
+    if (reason = "unlock_failed")
+        return "The PIN did not open the history, or the encrypted file has been changed."
+            . "`n`nNothing was read. The file was left exactly as it was."
+    if (reason = "damaged_store")
+        return "The encrypted history is damaged or is not a clipboard store."
+            . "`n`nNothing was read or replaced." (detail != "" ? "`n`n" detail : "")
+    if (reason = "empty_file")
+        return "The encrypted history file is empty. Nothing was read or replaced."
+    return "The encrypted history could not be opened (" reason ")."
+        . (detail != "" ? "`n`n" detail : "")
 }
 
 ; -------------------------------------------------------------------- capture
@@ -231,7 +360,10 @@ if decide.capture {
 ; back to StoreCapturedText, which turns it into "capture_store_error" so the log
 ; says a copy was lost instead of claiming it was stored.
 CaptureProductText(text) {
-    Product.IntakeText(text, "", "")
+    r := Product.IntakeText(text, "", "")
+    if (usingVault && r.id)
+        SecureStore.MarkDirty()
+    return r
 }
 
 OnExit(Shutdown)
@@ -239,7 +371,14 @@ OnExit(Shutdown)
 Shutdown(reason, code) {
     try StopWatching()
     try Picker.Close()
-    try SQLiteTest.Close()
+    if usingVault {
+        ; The debounce may not have fired yet. Flushing here is the difference
+        ; between the newest copy being saved and being lost at exit.
+        try SecureStore.Flush()
+        try SecureStore.Close(true)
+    } else {
+        try SQLiteTest.Close()
+    }
     try SingleInstance.Release()
     return 0
 }

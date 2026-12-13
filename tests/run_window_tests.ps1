@@ -19,7 +19,7 @@ if (-not (Test-Path $ahk)) {
 Copy-Item (Join-Path $root 'sqlite3.dll') (Join-Path $here 'sqlite3.dll') -Force
 
 $failed = 0
-foreach ($t in @('t_picker.ahk', 't_flow.ahk')) {
+foreach ($t in @('t_picker.ahk', 't_flow.ahk', 't_store_picker.ahk')) {
     $script = Join-Path $here $t
     $name   = [IO.Path]::GetFileNameWithoutExtension($t)
     $res    = Join-Path $here "${name}_results.txt"

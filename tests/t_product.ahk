@@ -272,6 +272,26 @@ for f in [idb, idb "-wal", idb "-shm"]
     if FileExist(f)
         FileDelete(f)
 
+; ------------------------------------------------------------ vault decision
+; vault_file is the owner's switch to encrypted storage. An empty value means
+; the plaintext path; a path means the encrypted store. The decision only names
+; the file; opening it is modules/store.ahk's job, tested in t_store.ahk.
+dv := Product.Decide(Map("values", Map("vault_file", ""), "problems", []), Map("armed", Map("history", true), "problems", []))
+Check("no vault_file means the plaintext path", dv.vault.enabled, false)
+
+dv := Product.Decide(Map("values", Map("vault_file", " history.cvault "), "problems", []), Map("armed", Map("history", true), "problems", []))
+Check("a vault_file enables encrypted storage", dv.vault.enabled, true)
+Check("the vault path is trimmed", dv.vault.file, "history.cvault")
+Check("a vault file does not change whether history is armed", dv.history, true)
+
+; Creation is allowed only when configured AND a non-empty PIN was supplied.
+; An empty PIN would create a file anyone can open under the name "encrypted".
+dvOff := Product.Decide(Map("values", Map("vault_file", ""), "problems", []), Map("armed", Map("history", true), "problems", []))
+Check("creation is refused when no vault is configured", Product.VaultCreateAllowed(dvOff, "some pin").reason, "not_configured")
+Check("creation is refused with an empty PIN", Product.VaultCreateAllowed(dv, "").reason, "empty_pin")
+Check("creation is refused with a whitespace PIN", Product.VaultCreateAllowed(dv, "   ").reason, "empty_pin")
+CheckTrue("creation is allowed with a configured file and a PIN", Product.VaultCreateAllowed(dv, "some pin").ok)
+
 ; -------------------------------------------------------------- the banner
 dOff := Product.Decide(Map("values", Map(), "problems", []), Product.ReadArming(A_ScriptDir . "\_product_no_such.flag"))
 b := Product.Banner(dOff, "armed.flag")

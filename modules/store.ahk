@@ -295,6 +295,28 @@ class SecureStore {
     }
 
     ; --------------------------------------------------------------- closing
+    ; True when $pin would open this store, without replacing the live session.
+    ; The UI lock keeps capture running and may keep the derived key in memory,
+    ; but showing the history again must still require the PIN. Verification
+    ; derives a separate key from the same salt and authenticates the canary, then
+    ; wipes that temporary key. A wrong PIN therefore cannot reveal the window.
+    static VerifyPin(pin) {
+        SecureStore._RequireOpen()
+        if (pin = "")
+            return false
+        session := 0
+        try {
+            session := Vault._SessionFrom(pin, SecureStore.session.salt, SecureStore.session.iterations)
+            plain := Vault.Unseal(session, SecureStore.canaryRecord)
+            return (plain.name = Vault.canaryName && plain.text = Vault.canaryText)
+        } catch {
+            return false
+        } finally {
+            if session
+                Vault.Lock(session)
+        }
+    }
+
     static Flush() {
         if !SecureStore.session
             return {ok: false, reason: "not_open"}

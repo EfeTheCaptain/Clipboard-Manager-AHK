@@ -96,7 +96,8 @@ class Product {
         lines := []
         lines.Push("Clipboard: history " (d.history ? "ON" : "off")
             . ", capture " (d.capture ? "ON" : "off")
-            . ", paste " (d.paste ? "ON" : "off"))
+            . ", paste " (d.paste ? "ON" : "off")
+            . ((IsObject(d.vault) && d.vault.enabled) ? ", vault " d.vault.file : ", vault off"))
         for p in d.problems
             lines.Push("! " p)
         if !d.history {
@@ -105,6 +106,10 @@ class Product {
             lines.Push("To enable history only, create " flagPath " with one line:")
             lines.Push("    history")
             lines.Push("Add capture and paste to that line when you want them.")
+        } else if (IsObject(d.vault) && d.vault.enabled) {
+            lines.Push("")
+            lines.Push("History lives in the PIN-protected store; nothing is written to history.db.")
+            lines.Push("The PIN is asked for at launch and is never stored in the folder.")
         }
         return lines
     }
@@ -144,7 +149,28 @@ class Product {
             problems.Push("paste is armed but history is not; paste is off.")
             paste := false
         }
-        return {history: history, capture: capture, paste: paste, problems: problems}
+        ; The encrypted store is chosen by vault_file, not by arming a third
+        ; switch: a path in settings is the owner saying "use this file". An
+        ; existing file is always opened, never silently replaced by a plaintext
+        ; history; that is the one mistake this tool must not make.
+        vaultFile := ""
+        values := Product._Has(settings, "values") ? Product._Get(settings, "values") : 0
+        if (values is Map && values.Has("vault_file"))
+            vaultFile := Trim(values["vault_file"])
+        vault := {enabled: (vaultFile != ""), file: vaultFile}
+        return {history: history, capture: capture, paste: paste, problems: problems, vault: vault}
+    }
+
+    ; Asks whether creation may proceed. A missing store may be created only when
+    ; the owner configured a vault_file AND supplied a non-empty PIN. An empty PIN
+    ; is refused instead of creating an "encrypted" file that anyone opening the
+    ; folder can read.
+    static VaultCreateAllowed(decide, pin) {
+        if !(IsObject(decide) && decide.vault && decide.vault.enabled)
+            return {ok: false, reason: "not_configured"}
+        if (Trim(pin) = "")
+            return {ok: false, reason: "empty_pin"}
+        return {ok: true, reason: ""}
     }
 
     ; Stores one already-captured text. The only thing this adds over Cards.Add
