@@ -2,6 +2,14 @@
 ; SQLite test operations for T5
 ; Dependencies: utils.ahk, sqlite3.dll (loaded via #DllLoad)
 
+; Benchmark at the bottom measures with QPC, which lives in utils.ahk. This file
+; used to rely on whoever included it to include utils first; when a caller did
+; not, AHK raised a #Warn dialog naming QPC and waited for a click. That looked
+; like a hang. Depending on it here makes the file self-contained, and AHK
+; de-duplicates an include by resolved path, so callers that already include
+; utils.ahk are unaffected.
+#Include %A_LineFile%\..\utils.ahk
+
 #DllLoad %A_ScriptDir%\sqlite3.dll
 
 class SQLiteTest {
