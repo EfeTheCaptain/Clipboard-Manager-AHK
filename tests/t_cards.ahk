@@ -1,0 +1,209 @@
+#Requires AutoHotkey v2.0
+#SingleInstance Off
+#NoTrayIcon
+; tests/t_cards.ahk
+; Synthetic tests for modules/cards.ahk against a DISPOSABLE database created in
+; this folder on every run. No clipboard, no window, no production history file.
+;
+; Requires sqlite3.dll next to this script (same build as the repo root copy;
+; it is a local, git-ignored file).
+;
+; Run:  AutoHotkey64.exe tests\t_cards.ahk
+; Writes tests\t_cards_results.txt; exits 0 only when every check passes.
+
+#Include %A_ScriptDir%\..\modules\utils.ahk
+#Include %A_ScriptDir%\..\modules\cards.ahk
+
+g_out := A_ScriptDir . "\t_cards_results.txt"
+g_db  := A_ScriptDir . "\t_cards.db"
+if FileExist(g_out)
+    FileDelete(g_out)
+
+OnError(TestError)
+TestError(e, mode) {
+    FileAppend("ONERROR " e.Message " @" e.Line "`n", A_ScriptDir . "\t_cards_results.txt", "UTF-8")
+    ExitApp(9)
+}
+
+for f in [g_db, g_db "-wal", g_db "-shm"]
+    if FileExist(f)
+        FileDelete(f)
+
+g_pass := 0
+g_fail := 0
+Say(s) {
+    FileAppend(s . "`n", g_out, "UTF-8")
+}
+Check(name, got, want) {
+    global g_pass, g_fail
+    if (got = want) {
+        g_pass += 1
+        Say("PASS: " name)
+    } else {
+        g_fail += 1
+        Say(Format("FAIL: {} got=[{}] want=[{}]", name, got, want))
+    }
+}
+CheckTrue(name, cond) {
+    global g_pass, g_fail
+    if (cond) {
+        g_pass += 1
+        Say("PASS: " name)
+    } else {
+        g_fail += 1
+        Say("FAIL: " name)
+    }
+}
+
+; -------------------------------------------------------------- open the layer
+SQLiteTest.Init(g_db)
+rep1 := Cards.EnsureSchema()
+cols := Cards._Columns()
+CheckTrue("schema adds kind", cols.Has("kind"))
+CheckTrue("schema adds source_app", cols.Has("source_app"))
+CheckTrue("schema adds copy_count", cols.Has("copy_count"))
+CheckTrue("schema adds pinned", cols.Has("pinned"))
+CheckTrue("fresh db reports added columns", rep1.added.Length >= 10)
+
+; Idempotent: a second call must not add anything or throw.
+rep2 := Cards.EnsureSchema()
+Check("schema is idempotent", rep2.added.Length, 0)
+
+; Guard: a foreign items table must be refused, not altered.
+SQLiteTest.Close()
+foreign := A_ScriptDir . "\t_cards_foreign.db"
+if FileExist(foreign)
+    FileDelete(foreign)
+SQLiteTest.Init(foreign)
+SQLiteTest.Exec("CREATE TABLE items (id INTEGER PRIMARY KEY, bob TEXT)")
+refused := ""
+try {
+    Cards.EnsureSchema()
+} catch as e {
+    refused := e.Message
+}
+CheckTrue("foreign table refused", InStr(refused, "refusing to alter") > 0)
+SQLiteTest.Close()
+if FileExist(foreign)
+    FileDelete(foreign)
+
+; Re-open the real test db.
+SQLiteTest.Init(g_db)
+
+; ------------------------------------------------------------------- inserting
+r1 := Cards.Add("alpha beta", "text", "notepad.exe", "Untitled - Notepad")
+Check("first add inserted", r1.status, "inserted")
+
+; Same text, different trailing whitespace: tidy form makes it the SAME item.
+r2 := Cards.Add("alpha beta`r`n", "text", "code.exe", "main.ahk")
+Check("whitespace variant is a duplicate", r2.status, "refreshed")
+Check("duplicate keeps one row", r2.id, r1.id)
+
+; Stored bytes stay the ORIGINAL, not the tidy form.
+stored := Cards.Full(r1.id)
+Check("stored text is the original bytes", stored["text_content"], "alpha beta")
+Check("duplicate increments copy_count", stored["copy_count"], 2)
+Check("duplicate remembers newest source", stored["source_app"], "code.exe")
+
+; Different inner spacing is a different item (spec: one extra space = new item).
+r3 := Cards.Add("alpha  beta", "text")
+Check("inner-space difference is a new item", r3.status, "inserted")
+
+; Distinct kinds, plus an image row that has no text but a source app.
+r4 := Cards.Add("https://Example.COM/path?utm_source=x", "link", "chrome.exe", "Page title")
+r5 := Cards.Add("line one`nline two`nline three", "list")
+r6 := Cards.Add("", "image", "mspaint.exe", "Untitled - Paint", Map("image_path", "C:\synthetic\img.png", "width", 800, "height", 600))
+Check("link added", r4.status, "inserted")
+Check("image added", r6.status, "inserted")
+
+; ---------------------------------------------------------------------- counts
+c := Cards.Counts()
+Check("counts total", c.total, 5)
+Check("counts text", c.byKind["text"], 2)
+Check("counts link", c.byKind["link"], 1)
+Check("counts list", c.byKind["list"], 1)
+Check("counts image", c.byKind["image"], 1)
+
+; ------------------------------------------------------------------------ page
+page := Cards.Page("", "all", 0, 100)
+Check("page returns all rows", page.Length, 5)
+Check("page newest first", page[1]["id"], r6.id)
+Check("page oldest last", page[5]["id"], r1.id)
+
+Check("kind tab filters rows", Cards.Page("", "text", 0, 100).Length, 2)
+
+; Pinned rows come first regardless of time.
+Cards.TogglePin(r5.id)
+page := Cards.Page("", "all", 0, 100)
+Check("pinned sorts first", page[1]["id"], r5.id)
+Check("pinned count is reported", page[1]["pinned"], 1)
+Cards.TogglePin(r5.id)
+page := Cards.Page("", "all", 0, 100)
+Check("unpin restores time order", page[1]["id"], r6.id)
+
+; Paging: two rows per page, no row repeats and no row is skipped.
+seen := Map()
+ok := true
+Loop 3 {
+    p := Cards.Page("", "all", (A_Index - 1) * 2, 2)
+    if (p.Length > 2 || p.Length = 0)
+        ok := false
+    for _, row in p {
+        if seen.Has(row["id"])
+            ok := false
+        seen[row["id"]] := true
+    }
+}
+CheckTrue("paging covers every row exactly once", ok && seen.Count = 5)
+
+; ---------------------------------------------------------------------- search
+Check("search any word order", Cards.Page("three two one", "all", 0, 100).Length, 1)
+Check("search ignores case", Cards.Page("ALPHA", "all", 0, 100).Length, 2)
+Check("search matches words, not literal spacing", Cards.Page("alpha beta", "all", 0, 100).Length, 2)
+Check("search finds link by host", Cards.Page("example.com", "all", 0, 100).Length, 1)
+Check("search finds image by source app", Cards.Page("mspaint", "all", 0, 100).Length, 1)
+Check("search finds image by window title", Cards.Page("paint", "all", 0, 100).Length, 1)
+Check("search with kind filter", Cards.Page("beta", "text", 0, 100).Length, 2)
+Check("search with wrong kind is empty", Cards.Page("beta", "link", 0, 100).Length, 0)
+Check("search no match is empty", Cards.Page("zzzznotpresent", "all", 0, 100).Length, 0)
+
+; Punctuation that is not valid FTS5 syntax must not throw.
+threw := ""
+hits := 0
+try {
+    hits := Cards.Page("C++ / -x (unbalanced", "all", 0, 100).Length
+} catch as e {
+    threw := e.Message
+}
+Check("punctuation search does not throw", threw, "")
+Check("punctuation search returns rows", hits, 0)
+
+; SearchCount must agree with the rows it describes (same WHERE clause).
+for q in ["alpha", "beta", "mspaint", "zzzznotpresent", ""] {
+    Check("count matches page for [" q "]", Cards.SearchCount(q, "all"), Cards.Page(q, "all", 0, 1000).Length)
+}
+
+; ---------------------------------------------------------------------- delete
+del := Cards.Delete(r4.id)
+Check("delete removes one row", del.deleted, 1)
+Check("delete reports nothing for text row", del.payload, "")
+Check("row is gone", Cards.Counts().total, 4)
+Check("deleted row leaves the search index", Cards.Page("example.com", "all", 0, 100).Length, 0)
+
+delImg := Cards.Delete(r6.id)
+Check("delete returns image payload path", delImg.payload, "C:\synthetic\img.png")
+Check("image is gone from counts", Cards.Counts().total, 3)
+
+SQLiteTest.Close()
+for f in [g_db, g_db "-wal", g_db "-shm"]
+    if FileExist(f)
+        FileDelete(f)
+
+Say("")
+Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
+Say(g_fail = 0 ? "ALL_ASSERTIONS_PASS" : "ASSERTIONS_FAILED")
+ExitApp(g_fail = 0 ? 0 : 1)
+
+
+
+

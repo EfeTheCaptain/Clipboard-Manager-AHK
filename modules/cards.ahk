@@ -1,0 +1,226 @@
+; modules/cards.ahk
+; Product card layer on top of modules/database.ahk.
+;
+; Why this file exists: modules/database.ahk is the measured, verified storage
+; primitive. It creates the minimal items table the Stage 0 tests needed. The
+; product card in docs/SPEC_v1.txt section 4 needs more: kind, source app and
+; window title, first/last copied, how many times, pinned, formatting payload.
+;
+; This layer ADDS columns to an existing database and never rewrites or drops
+; one. On a database without those columns it backfills them from the data
+; already there. It refuses to touch a database whose `items` table it does not
+; recognise, so an unrelated history file is never altered by accident.
+;
+; Honest limits:
+;   - This is plaintext storage. PIN encryption is a separate, not-yet-built
+;     layer; nothing here encrypts anything.
+;   - Delete uses SQLite's secure_delete plus a WAL checkpoint, which is what
+;     the project measured. It is not a guarantee against SSD wear levelling.
+;   - No clipboard access happens here. Callers pass text in.
+
+#Include %A_LineFile%\..\database.ahk
+#Include %A_LineFile%\..\hash.ahk
+#Include %A_LineFile%\..\kinds.ahk
+
+class Cards {
+    ; Extra columns beyond the Stage 0 primitive.
+    static extra := [
+        ["kind",          "TEXT NOT NULL DEFAULT 'text'"],
+        ["source_app",    "TEXT"],
+        ["source_title",  "TEXT"],
+        ["first_copied",  "INTEGER"],
+        ["copy_count",    "INTEGER NOT NULL DEFAULT 1"],
+        ["pinned",        "INTEGER NOT NULL DEFAULT 0"],
+        ["html_blob",     "BLOB"],
+        ["image_path",    "TEXT"],
+        ["image_w",       "INTEGER"],
+        ["image_h",       "INTEGER"]
+    ]
+
+    ; Adds the product columns and indexes if they are missing. Safe to call on
+    ; every start. Returns a small report of what it changed.
+    ; Throws if the table exists but does not look like an items table, which is
+    ; the guard against pointing the product at somebody else's database.
+    static EnsureSchema() {
+        ; The primitive owns the items table, the FTS5 table and its triggers.
+        ; Its statements are all IF NOT EXISTS, so calling it on a database that
+        ; already has them changes nothing.
+        SQLiteTest.CreateSchema()
+        have := Cards._Columns()
+        if (have.Count = 0)
+            throw Error("items table not found after create")
+        ; Guard: a foreign table with a different shape must not be altered.
+        for required in ["id", "fingerprint", "text_content", "timestamp"]
+            if !have.Has(required)
+                throw Error("items table has no column '" required "'; refusing to alter it")
+
+        added := []
+        for col in Cards.extra {
+            name := col[1], ddl := col[2]
+            if have.Has(name)
+                continue
+            SQLiteTest.Exec("ALTER TABLE items ADD COLUMN " . name . " " . ddl)
+            added.Push(name)
+        }
+        ; Backfill only rows that predate the new columns.
+        SQLiteTest.Exec("UPDATE items SET first_copied = timestamp WHERE first_copied IS NULL")
+        SQLiteTest.Exec("UPDATE items SET copy_count = 1 WHERE copy_count IS NULL OR copy_count < 1")
+        SQLiteTest.Exec("UPDATE items SET kind = 'text' WHERE kind IS NULL OR kind = ''")
+        SQLiteTest.Exec("CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind, timestamp DESC)")
+        SQLiteTest.Exec("CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned DESC, timestamp DESC)")
+        ; Keep the search index in step with rows written before it existed.
+        SQLiteTest.Exec("INSERT INTO items_fts(items_fts) VALUES('rebuild')")
+        return {added: added, columns: Cards._Columns().Count}
+    }
+
+    static _Columns() {
+        rows := SQLiteTest.Query("PRAGMA table_info(items)")
+        m := Map()
+        for _, r in rows
+            m[r["name"]] := true
+        return m
+    }
+
+    ; ------------------------------------------------------------- writing
+    ; Stores one item. Duplicates follow D28: no new row, count +1, last-copied
+    ; moved to now, latest source remembered. Returns {status, id, fp}.
+    ;
+    ; The fingerprint is computed from the TIDY form (docs/SPEC_v1.txt section 3,
+    ; "Tidy rules") so that a copy with an added trailing newline is the same
+    ; item. The stored bytes are always the original text, never the tidy form.
+    ; The caller may pass opts.fp when it already hashed the tidy form.
+    static Add(text, kind := "text", sourceApp := "", sourceTitle := "", opts := "") {
+        fp := MapGet(opts, "fp", Kinds.FingerprintText(text, kind))
+        isNew := SQLiteTest.InsertText(fp, text, MapGet(opts, "format", "text"), StrLen(text), MapGet(opts, "path", ""))
+        rows := SQLiteTest.Query("SELECT id FROM items WHERE fingerprint = ?", fp)
+        if !rows.Length
+            return {status: "error", id: 0, fp: fp}
+        id := rows[1]["id"]
+        if isNew {
+            SQLiteTest.Query(
+                "UPDATE items SET kind = ?, source_app = ?, source_title = ?,"
+                . " first_copied = timestamp, copy_count = 1, pinned = 0,"
+                . " html_blob = ?, image_path = ?, image_w = ?, image_h = ?"
+                . " WHERE id = ?",
+                kind, sourceApp, sourceTitle,
+                MapGet(opts, "html", ""), MapGet(opts, "image_path", ""),
+                MapGet(opts, "width", 0), MapGet(opts, "height", 0), id)
+            return {status: "inserted", id: id, fp: fp}
+        }
+        SQLiteTest.Query(
+            "UPDATE items SET copy_count = copy_count + 1,"
+            . " source_app = ?, source_title = ? WHERE id = ?",
+            sourceApp, sourceTitle, id)
+        return {status: "refreshed", id: id, fp: fp}
+    }
+
+    ; ------------------------------------------------------------- reading
+    ; Tab counts. One query for all kinds, no per-tab count.
+    static Counts() {
+        rows := SQLiteTest.Query("SELECT kind, COUNT(*) AS c FROM items GROUP BY kind")
+        byKind := Map()
+        total := 0
+        for _, r in rows {
+            k := (r["kind"] = "" ? "text" : r["kind"])
+            byKind[k] := r["c"]
+            total += r["c"]
+        }
+        return {total: total, byKind: byKind}
+    }
+
+    static SearchCount(needle, kind := "") {
+        where := Cards._Where(needle, kind)
+        rows := SQLiteTest.Query("SELECT COUNT(*) AS c FROM items " . where.sql, where.params*)
+        return rows[1]["c"]
+    }
+
+    ; One page of rows, newest first, pinned first. $needle may be empty.
+    ; Returns an array of maps with the fields the window draws.
+    static Page(needle, kind, offset, limit) {
+        where := Cards._Where(needle, kind)
+        sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title,"
+            . " copy_count, pinned, image_path, image_w, image_h"
+            . " FROM items " . where.sql
+            . " ORDER BY pinned DESC, timestamp DESC, id DESC LIMIT ? OFFSET ?"
+        params := where.params.Clone()
+        params.Push(limit, offset)
+        return SQLiteTest.Query(sql, params*)
+    }
+
+    static Full(id) {
+        rows := SQLiteTest.Query(
+            "SELECT id, text_content, fingerprint, kind, source_app, source_title,"
+            . " size, timestamp, first_copied, copy_count, pinned, image_path,"
+            . " image_w, image_h FROM items WHERE id = ?", id)
+        return rows.Length ? rows[1] : 0
+    }
+
+    ; ------------------------------------------------------------- mutating
+    static TogglePin(id) {
+        SQLiteTest.Query("UPDATE items SET pinned = 1 - pinned WHERE id = ?", id)
+        rows := SQLiteTest.Query("SELECT pinned FROM items WHERE id = ?", id)
+        return rows.Length ? rows[1]["pinned"] : 0
+    }
+
+    ; Delete one card. The card goes before its file (Addendum Decision C), so
+    ; this only removes the row and returns the payload path for the caller to
+    ; delete afterwards.
+    static Delete(id) {
+        rows := SQLiteTest.Query("SELECT image_path, path FROM items WHERE id = ?", id)
+        payload := ""
+        if rows.Length
+            payload := rows[1]["image_path"] != "" ? rows[1]["image_path"] : rows[1]["path"]
+        SQLiteTest.Exec("PRAGMA secure_delete = ON")
+        SQLiteTest.Query("DELETE FROM items WHERE id = ?", id)
+        changed := DllCall("sqlite3.dll\sqlite3_changes", "Ptr", SQLiteTest.db, "Int")
+        SQLiteTest.Checkpoint()
+        return {deleted: changed, payload: payload}
+    }
+
+    ; ------------------------------------------------------------- internals
+    ; Builds the WHERE clause shared by Page and SearchCount so a count can never
+    ; disagree with the rows it describes.
+    ;
+    ; Search rule (docs/SPEC_v1.txt section 5): every typed word must appear, in
+    ; any order, capital letters ignored, and the source app / window title are
+    ; part of the item so an image is findable by where it came from.
+    ;   - Words are matched through the FTS index, which needs a sanitised
+    ;     phrase list; punctuation that is not FTS syntax is neutralised there.
+    ;   - The same words are also matched against "source_app source_title" with
+    ;     LIKE, so an item with no text is still found by its origin.
+    static _Where(needle, kind) {
+        params := []
+        clauses := []
+        n := Trim(RegExReplace(needle, "\s+", " "))
+        if (n != "") {
+            words := StrSplit(n, " ")
+            appParts := []
+            for w in words {
+                appParts.Push("(IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) LIKE ?")
+                params.Push("%" . w . "%")
+            }
+            clauses.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)"
+                . " OR (" . Cards._Join(appParts, " AND ") . "))")
+            params.InsertAt(1, SQLiteTest.SanitizeFTS5(n))
+        }
+        if (kind != "" && kind != "all") {
+            clauses.Push("kind = ?")
+            params.Push(kind)
+        }
+        sql := "WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1")
+        return {sql: sql, params: params}
+    }
+
+    static _Join(arr, sep) {
+        s := ""
+        for _, v in arr
+            s .= (s = "" ? "" : sep) . v
+        return s
+    }
+}
+
+MapGet(m, k, d) {
+    if IsObject(m) && m is Map && m.Has(k)
+        return m[k]
+    return d
+}
