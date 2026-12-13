@@ -78,7 +78,8 @@ class Recall {
         if (MapGet(full, "kind", "") = "image")
             return "image"
         ; An image note (too large to save) has kind "image" and no path; it is
-        ; still an image and still unsupported, never an empty text card.
+        ; still an image, and _PlaceImage refuses it by name rather than placing
+        ; an empty text card.
         if (Trim(MapGet(full, "text_content", "")) = "")
             return "empty"
         return "text"
