@@ -284,10 +284,24 @@ OnPick(id, focus := 0) {
 }
 
 OnDelete(id) {
-    ; Cards.Delete already ran inside the window; the file, if any, was removed
+    ; Cards.Delete already ran inside the window; the payload, if any, was removed
     ; there too. The vault image has to be saved for the deletion to persist.
     if usingVault
         SecureStore.Save()
+}
+
+; Removes a card's stored payload. A vault picture is a sealed record keyed by id,
+; not a file the window could find, so without this its bytes would outlive the
+; row that named them. A plaintext PNG is just a file.
+DeletePayload(ref) {
+    global usingVault
+    if (SubStr(ref, 1, 6) = "vault:") {
+        if usingVault
+            SecureStore.DeleteBlob(SubStr(ref, 7))
+        return
+    }
+    if FileExist(ref)
+        FileDelete(ref)
 }
 
 ; ------------------------------------------------------------------ the hotkey
@@ -327,6 +341,9 @@ ShowWindow(*) {
         uiUnlocked := true
     }
     lockMinutes := load.values.Has("lock_minutes") ? load.values["lock_minutes"] : 0
+    ; The window deletes a card's payload, but only the product knows that a vault
+    ; picture's bytes are a sealed record rather than a file.
+    Picker.deletePayload := DeletePayload
     Picker.Open(OnPick, OnDelete, lockMinutes, OnIdleLock)
 }
 

@@ -47,6 +47,10 @@ class Picker {
     static searchTimer := 0
     static onPick := 0
     static onDelete := 0
+    ; Deletes a card's stored payload when deleting the card. Set by the product,
+    ; which knows whether a payload is a file or a sealed vault record; left 0, the
+    ; window deletes a plaintext file when one exists.
+    static deletePayload := 0
     static openMs := 0
     ; Auto-lock: how many minutes of no keyboard or mouse input an open window may
     ; sit before it hides itself and asks the caller to lock the vault. 0 = never.
@@ -422,9 +426,16 @@ class Picker {
             return
         id := Picker.rows[n]
         res := Cards.Delete(id)
-        ; The card is gone; its payload file goes after it (Addendum Decision C).
-        if (IsObject(res) && res.payload != "" && FileExist(res.payload))
-            FileDelete(res.payload)
+        ; The card is gone; its payload goes after it (Addendum Decision C). The
+        ; window cannot know how a payload is stored -- a plaintext PNG is a file,
+        ; a vault picture is a sealed record with no file to name -- so the caller
+        ; may supply the deletion. Without one, only a real file is removed.
+        if (IsObject(res) && res.payload != "") {
+            if Picker.deletePayload
+                Picker.deletePayload.Call(res.payload)
+            else if FileExist(res.payload)
+                FileDelete(res.payload)
+        }
         if Picker.onDelete
             Picker.onDelete.Call(id)
         Picker._Refresh(true)

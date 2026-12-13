@@ -70,8 +70,9 @@ Cards.EnsureSchema()
 wantText := "flow target text`r`nsecond line"
 targetId := Cards.Add(wantText, "text", "notepad.exe", "Untitled").id
 Cards.Add("https://example.com/flow", "link", "chrome.exe", "Example").id
+imageRef := "vault:flow-img-0001"
 imageId := Cards.Add("", "image", "mspaint.exe", "Untitled - Paint",
-    Map("fp", "flow-img-0001", "image_path", "C:\synthetic\flow.png", "width", 10, "height", 10)).id
+    Map("fp", "flow-img-0001", "image_path", imageRef, "width", 10, "height", 10)).id
 
 ; ------------------------------------------------------- the product callback
 ; This is the wiring the product needs: what happens after Enter. It is written
@@ -153,6 +154,25 @@ Sleep(60)
 Check("picking an image still reports it", g_picked, imageId)
 Check("an image with no image writer is not counted as used", g_used, 0)
 Check("an image with no image writer adds nothing to the clipboard", sent.Length, 1)
+
+; -------------------------------------- deleting a picture also deletes its bytes
+; The window cannot know a vault picture is a sealed record with no file to name,
+; so when the product supplies a payload deleter, Delete chooses by reference and
+; the file fallback is skipped. This proves the seam, not the vault itself.
+Picker._SelectRow(imgRow)
+Sleep(40)
+deletedRefs := []
+FakePayloadDelete(ref) {
+    global deletedRefs
+    deletedRefs.Push(ref)
+}
+Picker.deletePayload := FakePayloadDelete
+Picker._DeleteSelected()
+Sleep(80)
+Check("deleting a picture asks for its payload", deletedRefs.Length, 1)
+Check("the payload request names the stored reference", deletedRefs[1], imageRef)
+Check("the picture row is gone", Cards.Full(imageId), 0)
+Picker.deletePayload := 0
 
 ; ------------------------------------------------- a deleted card, still selected
 Cards.Delete(imageId)
