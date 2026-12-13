@@ -52,7 +52,6 @@ class Picker {
     ; sit before it hides itself and asks the caller to lock the vault. 0 = never.
     static lockMinutes := 0
     static onLock := 0
-    static lockNotified := false
 
     ; Opens the window on an already-open database. $onPick receives the card id
     ; (or 0 when the window is empty). $onDelete receives the card id.
@@ -63,7 +62,6 @@ class Picker {
         Picker.onDelete := onDelete
         Picker.lockMinutes := lockAfterMinutes
         Picker.onLock := onLock
-        Picker.lockNotified := false
         t0 := QPC.Now()
         Picker._Build()
         Picker._Refresh(true)
@@ -93,20 +91,33 @@ class Picker {
         if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd) {
             ; Hidden windows do not need locking, and a hidden window must not
             ; keep calling back to a caller that already locked.
-            Picker.lockNotified := false
             return
         }
-        if (Picker._ShouldLockNow()) {
-            Picker.gui.Hide()
-            Picker.lockNotified := true
-            if Picker.onLock
-                Picker.onLock.Call()
-        }
+        if (Picker._ShouldLockNow())
+            Picker.LockNow()
     }
 
-    ; Split out so a test can ask the question without waiting minutes.
+    ; Split out so a test can ask the question without waiting minutes: the real
+    ; system idle time cannot be forced, and a test that sleeps five minutes is
+    ; not a test.
     static _ShouldLockNow(nowTick := 0) {
         return IdleTracker.ShouldLock(Picker.lockMinutes, 0, nowTick)
+    }
+
+    ; Performs the lock, separate from the timer so it can be driven directly.
+    ; It hides the window before calling back: the caller drops the key in that
+    ; callback, and the window must not be on screen showing plaintext rows while
+    ; the key is gone. A window that is already hidden does nothing and does not
+    ; call back again, so a caller that has already locked is not told twice.
+    static LockNow() {
+        if !Picker.gui
+            return false
+        if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
+            return false
+        Picker.gui.Hide()
+        if Picker.onLock
+            Picker.onLock.Call()
+        return true
     }
 
     static Close() {

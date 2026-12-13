@@ -297,6 +297,18 @@ Picker.lockMinutes := 0
 Picker._CheckIdle()
 Check("a disabled lock does not ask for a lock", lockCalls, 0)
 
+; The actual lock: on a visible window it hides the window and calls back once.
+Picker.gui.Show()
+Sleep(80)
+locked1 := Picker.LockNow()
+CheckTrue("locking a visible window reports that it acted", locked1)
+Check("locking calls the caller exactly once", lockCalls, 1)
+Check("the window is hidden after locking",
+    DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd), 0)
+locked2 := Picker.LockNow()
+CheckTrue("locking an already hidden window reports nothing done", !locked2)
+Check("an already hidden window does not call again", lockCalls, 1)
+
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()
 SQLiteTest.Close()
