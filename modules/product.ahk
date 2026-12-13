@@ -88,6 +88,27 @@ class Product {
         return obj.%name%
     }
 
+    ; The one-line-per-fact report the main script shows the owner at startup.
+    ; Kept here so the wording is tested: a report that says "capture on" when
+    ; capture is off is exactly the kind of lie this project refuses.
+    ; Returns an array of strings, always ending with what to do next.
+    static Banner(d, flagPath) {
+        lines := []
+        lines.Push("Clipboard: history " (d.history ? "ON" : "off")
+            . ", capture " (d.capture ? "ON" : "off")
+            . ", paste " (d.paste ? "ON" : "off"))
+        for p in d.problems
+            lines.Push("! " p)
+        if !d.history {
+            lines.Push("")
+            lines.Push("Nothing is armed, so nothing was opened or read.")
+            lines.Push("To enable history only, create " flagPath " with one line:")
+            lines.Push("    history")
+            lines.Push("Add capture and paste to that line when you want them.")
+        }
+        return lines
+    }
+
     static _IsKnown(w) {
         for k in Product.known
             if (k = w)
@@ -139,18 +160,25 @@ class Product {
         return {status: r.status, id: r.id, kind: kind}
     }
 
-    ; Checks a database path before it is opened. Returns {ok, reason}.
-    ; The tool only ever opens the file the owner armed. It does not create,
-    ; rename, repair or move anything on a first run: an integrity failure is
-    ; reported and the tool stops, because renaming history.db is destructive
-    ; and the spec's automatic repair is for the owner to see, not to be
-    ; surprised by.
-    static CheckDatabase(path) {
-        if !FileExist(path)
+    ; Checks a database path before it is opened. Returns {ok, reason, path}.
+    ;
+    ; A missing file is only acceptable when the caller says it may create one
+    ; (allowCreate). That is the armed-at-start case: an armed tool with no
+    ; history yet makes an empty one. Without the flag, a missing file is
+    ; reported, so nothing is created by accident.
+    ;
+    ; The tool never renames, repairs or migrates here. The spec's automatic
+    ; rename of a damaged history is destructive, and the owner should see it
+    ; happen rather than discover it afterwards.
+    static CheckDatabase(path, allowCreate := false) {
+        if !FileExist(path) {
+            if allowCreate
+                return {ok: true, reason: "create_new", path: path}
             return {ok: false, reason: "no_history", path: path}
-        info := ""
-        try info := FileGetSize(path)
-        if (info = 0)
+        }
+        size := 0
+        try size := FileGetSize(path)
+        if (size = 0)
             return {ok: false, reason: "empty_file", path: path}
         return {ok: true, reason: "", path: path}
     }

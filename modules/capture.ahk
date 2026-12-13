@@ -57,12 +57,26 @@ class Capture {
     ; a timer, so a storage failure must become one log flag instead of a modal
     ; error that stops capture. The returned token is a fixed status string; it
     ; never contains clipboard text or credentials.
+    ;
+    ; The product passes its own store function (kind detection plus the card
+    ; columns) through StoreWith(); with nothing set this falls back to the
+    ; Stage 0 text insert, so the old tests and probes keep their behaviour.
+    static storeFn := 0
+
+    static StoreWith(fn) {
+        Capture.storeFn := fn
+    }
+
     static StoreCapturedText(text) {
         if (text = "")
             return "capture_skipped_empty"
         if !SQLiteTest.db
             return "capture_skipped_no_db"
         try {
+            if Capture.storeFn {
+                Capture.storeFn.Call(text)
+                return "capture_stored"
+            }
             r := Capture.IntakeText(text)
             return "capture_stored_" r.status
         } catch {

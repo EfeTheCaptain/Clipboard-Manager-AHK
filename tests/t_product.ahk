@@ -18,6 +18,7 @@
 ; Output: tests/t_product_results.txt.
 
 #Include %A_ScriptDir%\..\modules\product.ahk
+#Include %A_ScriptDir%\..\modules\capture.ahk
 
 g_out := A_ScriptDir . "\t_product_results.txt"
 if FileExist(g_out)
@@ -53,6 +54,13 @@ CheckTrue(name, cond) {
         g_fail += 1
         Say("FAIL: " name)
     }
+}
+
+JoinAll(arr) {
+    s := ""
+    for v in arr
+        s .= (s = "" ? "" : "`n") . v
+    return s
 }
 
 flag := A_ScriptDir . "\_product_armed.flag"
@@ -146,6 +154,19 @@ CheckTrue("a settings problem is passed on", d.problems.Length >= 1)
 Check("a missing database is not opened", Product.CheckDatabase(scratch).ok, false)
 Check("a missing database says why", Product.CheckDatabase(scratch).reason, "no_history")
 
+; A missing history is only created when the caller says it may be. Without the
+; flag the answer is no; with it, the answer is yes and the reason says so.
+create := Product.CheckDatabase(scratch, true)
+Check("a missing database may be created when allowed", create.ok, true)
+Check("creating a database says it is new", create.reason, "create_new")
+CheckTrue("deciding to create creates nothing yet", !FileExist(scratch))
+
+; An existing file is opened either way; allowCreate must not change its answer.
+FileAppend("x", scratch, "UTF-8")
+Check("an existing file is accepted with create allowed", Product.CheckDatabase(scratch, true).ok, true)
+if FileExist(scratch)
+    FileDelete(scratch)
+
 ; A truly empty file, not one holding a byte-order mark: FileAppend("") still
 ; writes the BOM, which would be 3 bytes of content and pass the size check.
 if FileExist(scratch)
@@ -199,10 +220,77 @@ Check("a repeated copy refreshes", second.status, "refreshed")
 Check("a repeated copy keeps the same id", second.id, first.id)
 
 Cards.Delete(first.id)
+
+; ------------------------------------------------------------ capture hand-off
+; capture.ahk writes whatever it read through StoreCapturedText. With nothing
+; set it falls back to the Stage 0 text insert; the product sets its own store
+; function so a captured string gets a kind and the card columns. Proving the
+; hook here means the entry point's one extra line is the only untested part.
+;
+; These functions are global because the auto-execute section is global in AHK
+; v2: a nested function inside it is not a closure over these names.
+global g_hookSeen := []
+
+HookStore(text) {
+    global g_hookSeen
+    g_hookSeen.Push(text)
+}
+BoomStore(text) {
+    throw Error("synthetic store failure")
+}
+
+; The hook itself: Capture.StoreWith replaces the store, and StoreCapturedText
+; calls it with the text it was given. Driven directly, so no listener and no
+; clipboard.
+Capture.StoreWith(HookStore)
+Check("a set store function is called", Capture.StoreCapturedText("hook 1"), "capture_stored")
+Check("the store function got the text", g_hookSeen.Length, 1)
+Check("the text arrived unchanged", g_hookSeen[1], "hook 1")
+
+; Empty text is still skipped before the hook, so the hook cannot bypass it.
+Check("empty text never reaches the store", Capture.StoreCapturedText(""), "capture_skipped_empty")
+Check("the store was not called for empty text", g_hookSeen.Length, 1)
+
+; A store that throws is reported as one status, not raised into the timer.
+Capture.StoreWith(BoomStore)
+Check("a failing store is a status, not a throw", Capture.StoreCapturedText("hook 2"), "capture_store_error")
+
+; Back to the built-in path, which is what an untouched Stage 0 caller gets.
+Capture.StoreWith(0)
+Check("clearing the hook restores the built-in path", Capture.StoreCapturedText("hook 3"), "capture_stored_inserted")
+
 SQLiteTest.Close()
+
+; The missing-database guard comes before the hook: with no database open the
+; store must not be reached at all.
+Capture.StoreWith(HookStore)
+Check("a missing database never reaches the store", Capture.StoreCapturedText("hook 4"), "capture_skipped_no_db")
+Check("a missing database added nothing to the store", g_hookSeen.Length, 1)
+Capture.StoreWith(0)
+
 for f in [idb, idb "-wal", idb "-shm"]
     if FileExist(f)
         FileDelete(f)
+
+; -------------------------------------------------------------- the banner
+dOff := Product.Decide(Map("values", Map(), "problems", []), Product.ReadArming(A_ScriptDir . "\_product_no_such.flag"))
+b := Product.Banner(dOff, "armed.flag")
+Check("the banner has at least one line", b.Length >= 1, true)
+CheckTrue("the banner names history off", InStr(b[1], "history off") > 0)
+CheckTrue("the banner says nothing was opened", InStr(JoinAll(b), "nothing was opened") > 0)
+CheckTrue("the banner tells the owner the file to create", InStr(JoinAll(b), "armed.flag") > 0)
+
+WriteFlag("history capture")
+dOn := Product.Decide(Map("values", Map(), "problems", []), Product.ReadArming(flag))
+b := Product.Banner(dOn, "armed.flag")
+CheckTrue("an armed banner says history ON", InStr(b[1], "history ON") > 0)
+CheckTrue("an armed banner says capture ON", InStr(b[1], "capture ON") > 0)
+CheckTrue("an armed banner does not lecture", InStr(JoinAll(b), "nothing was opened") = 0)
+
+; A problem must appear in the banner, not only in the decision.
+dBad := Product.Decide(Map("values", Map(), "problems", ["No settings file."]), Map("armed", Map("history", true), "problems", []))
+b := Product.Banner(dBad, "armed.flag")
+CheckTrue("a problem reaches the banner", InStr(JoinAll(b), "! No settings file.") > 0)
 
 ; -------------------------------------------------------------- cleanup
 if FileExist(flag)
