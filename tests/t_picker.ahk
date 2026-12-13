@@ -263,6 +263,40 @@ Picker._OnFilterChanged()
 Sleep(60)
 Check("Any time restores everything", Picker.total, Cards.Counts().total)
 
+; --------------------------------------------------------------- auto-lock
+; The window owns no vault key in this test, so the callback only records that it
+; fired. The idle question itself is exercised with explicit ticks: the system's
+; real idle time cannot be forced in a test.
+lockCalls := 0
+OnLock() {
+    global lockCalls
+    lockCalls += 1
+}
+Picker.lockMinutes := 5
+Picker.onLock := OnLock
+Picker.gui.Show()
+Sleep(120)
+CheckTrue("a short idle does not lock", !Picker._ShouldLockNow(DllCall("kernel32.dll\GetTickCount64", "Int64")))
+; Hand ShouldLock explicit ticks: five minutes of idle passes a five minute
+; threshold, and one minute does not.
+CheckTrue("one minute idle does not pass a five minute threshold",
+    !IdleTracker.ShouldLock(Picker.lockMinutes, 1000, 1000 + 60 * 1000))
+CheckTrue("six minutes idle exceeds a five minute threshold",
+    IdleTracker.ShouldLock(Picker.lockMinutes, 1, 6 * 60 * 1000 + 2))
+Picker.lockMinutes := 0
+CheckTrue("a zero threshold never locks", !Picker._ShouldLockNow())
+Picker.lockMinutes := 5
+; Hide it: a hidden window must not call the lock callback.
+Picker.gui.Hide()
+Sleep(80)
+Picker._CheckIdle()
+Check("a hidden window does not ask for a lock", lockCalls, 0)
+Picker.gui.Show()
+Sleep(80)
+Picker.lockMinutes := 0
+Picker._CheckIdle()
+Check("a disabled lock does not ask for a lock", lockCalls, 0)
+
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()
 SQLiteTest.Close()

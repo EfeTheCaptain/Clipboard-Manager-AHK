@@ -26,6 +26,7 @@
 #Include %A_LineFile%\..\utils.ahk
 #Include %A_LineFile%\..\cards.ahk
 #Include %A_LineFile%\..\format.ahk
+#Include %A_LineFile%\..\settings.ahk
 
 class Picker {
     static gui := 0
@@ -47,12 +48,22 @@ class Picker {
     static onPick := 0
     static onDelete := 0
     static openMs := 0
+    ; Auto-lock: how many minutes of no keyboard or mouse input an open window may
+    ; sit before it hides itself and asks the caller to lock the vault. 0 = never.
+    static lockMinutes := 0
+    static onLock := 0
+    static lockNotified := false
 
     ; Opens the window on an already-open database. $onPick receives the card id
     ; (or 0 when the window is empty). $onDelete receives the card id.
-    static Open(onPick := 0, onDelete := 0) {
+    ; $lockAfterMinutes enables auto-lock; $onLock is called once when the window
+    ; hides itself for idleness, so the caller can drop the vault key.
+    static Open(onPick := 0, onDelete := 0, lockAfterMinutes := 0, onLock := 0) {
         Picker.onPick := onPick
         Picker.onDelete := onDelete
+        Picker.lockMinutes := lockAfterMinutes
+        Picker.onLock := onLock
+        Picker.lockNotified := false
         t0 := QPC.Now()
         Picker._Build()
         Picker._Refresh(true)
@@ -61,10 +72,45 @@ class Picker {
         Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
         DllCall("user32.dll\UpdateWindow", "Ptr", Picker.gui.Hwnd)
         Picker.openMs := (QPC.Now() - t0) / 1000
+        Picker._ArmLockTimer()
         return {openMs: Picker.openMs, rows: Picker.loaded, total: Picker.total}
     }
 
+    ; ------------------------------------------------------------- auto-lock
+    ; A 2 second tick, not a timer set to the threshold: the threshold can be
+    ; changed from settings while the window is open, and a fixed timer would have
+    ; to be cancelled and restarted on every change.
+    static _ArmLockTimer() {
+        if (Picker.lockMinutes > 0)
+            SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 2000)
+        else
+            SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 0)
+    }
+
+    static _CheckIdle() {
+        if !Picker.gui || !Picker.lockMinutes
+            return
+        if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd) {
+            ; Hidden windows do not need locking, and a hidden window must not
+            ; keep calling back to a caller that already locked.
+            Picker.lockNotified := false
+            return
+        }
+        if (Picker._ShouldLockNow()) {
+            Picker.gui.Hide()
+            Picker.lockNotified := true
+            if Picker.onLock
+                Picker.onLock.Call()
+        }
+    }
+
+    ; Split out so a test can ask the question without waiting minutes.
+    static _ShouldLockNow(nowTick := 0) {
+        return IdleTracker.ShouldLock(Picker.lockMinutes, 0, nowTick)
+    }
+
     static Close() {
+        SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 0)
         if Picker.gui {
             Picker.gui.Destroy()
             Picker.gui := 0
