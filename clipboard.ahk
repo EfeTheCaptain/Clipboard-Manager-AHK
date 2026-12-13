@@ -29,12 +29,16 @@
 ;     in memory while the tool runs, because capture must keep working while the
 ;     UI is locked, as agreed. An idle lock hides the window and asks for the PIN
 ;     again to show it; it is not a claim that process memory was wiped.
-;   - paste is not implemented as an automatic Ctrl+V here. Picking an item puts
-;     its text on the clipboard; sending the keystroke is modules/paste.ahk's
-;     decision and is not wired in this build. With paste unarmed, nothing is
-;     placed at all.
-;   - images are stored on disk separately and are still refused by
-;     modules/recall.ahk when picked; displaying and placing them back is not done.
+;   - paste is wired but only when "paste" is in armed.flag. Picking an item puts
+;     the payload on the clipboard; modules/deliver.ahk then decides whether a
+;     Ctrl+V may be sent, and sends it only after the target window is verified
+;     foreground and not higher integrity than this process. "sent" and
+;     "confirmed" are reported as separate facts; read-back verification is off by
+;     default. With paste unarmed, nothing is placed at all.
+;   - images are stored on disk separately (a plaintext PNG, or a sealed sidecar
+;     record in vault mode) and can be placed back on the clipboard as a picture
+;     through Recall.ArmImages. A card with no stored bytes -- an oversize image
+;     kept only as a note -- is refused by name rather than faked.
 
 #Include %A_ScriptDir%\modules\utils.ahk
 #Include %A_ScriptDir%\modules\settings.ahk
