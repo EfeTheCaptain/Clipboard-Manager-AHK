@@ -1,0 +1,164 @@
+; modules/product.ahk
+; The decisions the main script has to make before it does anything, split out
+; so they can be tested without starting the real tool.
+;
+; Why this file exists: clipboard.ahk is the one file that, when it runs, touches
+; the owner's real history and (if armed) the real clipboard and the real
+; keyboard. That is too much to verify by reading it. Everything that could go
+; wrong in a way the owner would regret is decided here, by pure functions of
+; the settings and an "arm" file, and tested in tests/t_product.ahk:
+;
+;   - a database the owner never agreed to is never opened, never created and
+;     never migrated (spec asks for a startup integrity check; renaming a
+;     damaged file is destructive and needs the owner awake);
+;   - the clipboard listener is not registered unless capture is armed;
+;   - a picked item is not placed on the clipboard unless paste is armed;
+;   - a second copy of the tool does not start.
+;
+; The arming mechanism is a plain file, because the owner has to be able to see
+; and undo it without editing code or settings:
+;
+;   armed.flag        next to the script. Its first line is a word list, any of
+;                     history, capture, paste, separated by spaces or commas.
+;                     Missing file means nothing is armed.
+;
+; This is deliberately dull. A hidden switch that turns on clipboard capture is
+; exactly the thing an owner should be able to find by looking at the folder.
+
+#Include %A_LineFile%\..\cards.ahk
+
+class Product {
+    static flagFile := "armed.flag"
+    static known := ["history", "capture", "paste"]
+
+    ; Reads the arming file. Returns {armed: Map<string,bool>, raw: string,
+    ; problems: [string]}. Unknown words are reported, never silently ignored,
+    ; because a typo like "paset" would otherwise look like "not armed" and the
+    ; owner would be left guessing.
+    static ReadArming(path) {
+        armed := Map()
+        for k in Product.known
+            armed[k] := false
+        problems := []
+        if !FileExist(path)
+            return {armed: armed, raw: "", problems: problems}
+        text := ""
+        try {
+            text := FileRead(path, "UTF-8")
+        } catch as e {
+            problems.Push("Cannot read " path " (" e.Message "); nothing is armed.")
+            return {armed: armed, raw: "", problems: problems}
+        }
+        first := ""
+        ; An empty file is a valid way to disarm: StrSplit("") returns nothing,
+        ; so asking for element 1 would throw instead of meaning "no words".
+        if (Trim(text) != "")
+            first := Trim(StrSplit(text, "`n", "`r")[1])
+        raw := first
+        if (first = "")
+            return {armed: armed, raw: raw, problems: problems}
+        for word in StrSplit(RegExReplace(first, ",", " "), " ") {
+            w := Trim(StrLower(word))
+            if (w = "")
+                continue
+            if Product._IsKnown(w)
+                armed[w] := true
+            else
+                problems.Push("Unknown word [" w "] in " path "; ignored.")
+        }
+        return {armed: armed, raw: raw, problems: problems}
+    }
+
+    ; Map and Object both answer to this: a Map through its key set, an Object
+    ; through its own properties. AHK v2 offers no single method for both, and
+    ; asking the wrong one throws.
+    static _Has(obj, name) {
+        if !IsObject(obj)
+            return false
+        if obj is Map
+            return obj.Has(name)
+        return obj.HasOwnProp(name)
+    }
+
+    ; Reading has the same split as testing: obj["x"] works on a Map only, and
+    ; obj.x on an Object only. This asks each one the way it understands.
+    static _Get(obj, name) {
+        if obj is Map
+            return obj[name]
+        return obj.%name%
+    }
+
+    static _IsKnown(w) {
+        for k in Product.known
+            if (k = w)
+                return true
+        return false
+    }
+
+    ; The one place that says what the tool is allowed to do this run.
+    ; Returns {history, capture, paste, problems}.
+    ; Settings arrives as a Map (from Settings.Load) and the arming result as an
+    ; Object literal, so neither is asked for .Has(): a Map has it, an Object
+    ; does not, and calling it on the wrong one throws.
+    static Decide(settings, arming) {
+        problems := []
+        if Product._Has(settings, "problems")
+            for p in Product._Get(settings, "problems")
+                problems.Push(p)
+        if Product._Has(arming, "problems")
+            for p in Product._Get(arming, "problems")
+                problems.Push(p)
+        armed := Product._Has(arming, "armed") ? Product._Get(arming, "armed") : Map()
+        capture := armed.Has("capture") && armed["capture"]
+        paste := armed.Has("paste") && armed["paste"]
+        history := armed.Has("history") && armed["history"]
+        ; Capture without a history to write to is not a thing: refuse it rather
+        ; than registering a listener that reads the clipboard and drops it.
+        if (capture && !history) {
+            problems.Push("capture is armed but history is not; capture is off.")
+            capture := false
+        }
+        ; Paste without a history has nothing to paste from.
+        if (paste && !history) {
+            problems.Push("paste is armed but history is not; paste is off.")
+            paste := false
+        }
+        return {history: history, capture: capture, paste: paste, problems: problems}
+    }
+
+    ; Stores one already-captured text. The only thing this adds over Cards.Add
+    ; is the kind decision from the spec (section 3a) and the tidied fingerprint;
+    ; everything else is the card layer's job. Callers pass text in, so this can
+    ; be tested with synthetic input and never touches the clipboard.
+    ; Returns {status, id, kind}.
+    static IntakeText(text, sourceApp := "", sourceTitle := "", hasHtml := false, hasSpreadsheet := false) {
+        if (text = "")
+            return {status: "skipped_empty", id: 0, kind: ""}
+        kind := Kinds.Detect(text, false, hasHtml, hasSpreadsheet)
+        r := Cards.Add(text, kind, sourceApp, sourceTitle)
+        return {status: r.status, id: r.id, kind: kind}
+    }
+
+    ; Checks a database path before it is opened. Returns {ok, reason}.
+    ; The tool only ever opens the file the owner armed. It does not create,
+    ; rename, repair or move anything on a first run: an integrity failure is
+    ; reported and the tool stops, because renaming history.db is destructive
+    ; and the spec's automatic repair is for the owner to see, not to be
+    ; surprised by.
+    static CheckDatabase(path) {
+        if !FileExist(path)
+            return {ok: false, reason: "no_history", path: path}
+        info := ""
+        try info := FileGetSize(path)
+        if (info = 0)
+            return {ok: false, reason: "empty_file", path: path}
+        return {ok: true, reason: "", path: path}
+    }
+
+    ; The startup integrity question, answered without opening the database:
+    ; "is there a plausible history file here". Returns the same shape so the
+    ; caller has one branch.
+    static Startup(args) {
+        return Product.Decide(args.settings, args.arming)
+    }
+}

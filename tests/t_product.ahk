@@ -1,0 +1,216 @@
+#Requires AutoHotkey v2.0
+#SingleInstance Off
+#NoTrayIcon
+; tests/t_product.ahk
+; The safety decisions in modules/product.ahk: what the tool is allowed to do.
+;
+; Safety: no clipboard, no window, no database, no real history.db. The only
+; files created are underscore-prefixed scratch files inside tests/, deleted at
+; the end. The arming file under test is a copy in tests/, never the real one.
+;
+; What is proven:
+;   - a missing, empty or unreadable arming file arms nothing;
+;   - each word arms exactly its own capability;
+;   - a typo is reported instead of quietly meaning "off";
+;   - capture or paste without history is refused, not half-enabled;
+;   - a database is only accepted if it exists and is not empty.
+;
+; Output: tests/t_product_results.txt.
+
+#Include %A_ScriptDir%\..\modules\product.ahk
+
+g_out := A_ScriptDir . "\t_product_results.txt"
+if FileExist(g_out)
+    FileDelete(g_out)
+
+OnError(TestError)
+TestError(e, mode) {
+    FileAppend("ONERROR " e.Message " @" e.Line "`n", g_out, "UTF-8")
+    ExitApp(9)
+}
+
+g_pass := 0
+g_fail := 0
+Say(s) {
+    FileAppend(s . "`n", g_out, "UTF-8")
+}
+Check(name, got, want) {
+    global g_pass, g_fail
+    if (got = want) {
+        g_pass += 1
+        Say("PASS: " name)
+    } else {
+        g_fail += 1
+        Say(Format("FAIL: {} got=[{}] want=[{}]", name, got, want))
+    }
+}
+CheckTrue(name, cond) {
+    global g_pass, g_fail
+    if (cond) {
+        g_pass += 1
+        Say("PASS: " name)
+    } else {
+        g_fail += 1
+        Say("FAIL: " name)
+    }
+}
+
+flag := A_ScriptDir . "\_product_armed.flag"
+scratch := A_ScriptDir . "\_product_history.db"
+for f in [flag, scratch]
+    if FileExist(f)
+        FileDelete(f)
+
+WriteFlag(text) {
+    global flag
+    if FileExist(flag)
+        FileDelete(flag)
+    FileAppend(text, flag, "UTF-8")
+}
+
+; -------------------------------------------------------------- no flag at all
+a := Product.ReadArming(flag)
+Check("a missing arming file arms no history", a.armed["history"], false)
+Check("a missing arming file arms no capture", a.armed["capture"], false)
+Check("a missing arming file arms no paste", a.armed["paste"], false)
+Check("a missing arming file is silent, not a problem", a.problems.Length, 0)
+
+d := Product.Decide(Map("values", Map(), "problems", []), a)
+Check("nothing armed means no history", d.history, false)
+Check("nothing armed means no capture", d.capture, false)
+Check("nothing armed means no paste", d.paste, false)
+Check("nothing armed reports no problems", d.problems.Length, 0)
+
+; -------------------------------------------------------------- one word
+WriteFlag("history")
+a := Product.ReadArming(flag)
+Check("history alone arms history", a.armed["history"], true)
+Check("history alone does not arm capture", a.armed["capture"], false)
+Check("history alone does not arm paste", a.armed["paste"], false)
+
+; -------------------------------------------------------------- all three
+WriteFlag("history capture paste")
+a := Product.ReadArming(flag)
+Check("all words arm history", a.armed["history"], true)
+Check("all words arm capture", a.armed["capture"], true)
+Check("all words arm paste", a.armed["paste"], true)
+d := Product.Decide(Map("values", Map(), "problems", []), a)
+Check("all armed enables capture", d.capture, true)
+Check("all armed enables paste", d.paste, true)
+
+; Commas and mixed case are accepted; the file is meant to be hand-edited.
+WriteFlag("History, CAPTURE")
+a := Product.ReadArming(flag)
+Check("a comma and mixed case still arm capture", a.armed["capture"], true)
+Check("a comma still arms history", a.armed["history"], true)
+
+; -------------------------------------------------------------- a typo
+WriteFlag("paset")
+a := Product.ReadArming(flag)
+Check("a typo arms nothing", a.armed["paste"], false)
+Check("a typo is reported once", a.problems.Length, 1)
+CheckTrue("the report quotes the word", InStr(a.problems[1], "paset") > 0)
+
+; -------------------------------------------------------------- half arming
+WriteFlag("capture")
+a := Product.ReadArming(flag)
+d := Product.Decide(Map("values", Map(), "problems", []), a)
+Check("capture without history is refused", d.capture, false)
+CheckTrue("capture without history is explained", d.problems.Length >= 1)
+
+WriteFlag("paste")
+a := Product.ReadArming(flag)
+d := Product.Decide(Map("values", Map(), "problems", []), a)
+Check("paste without history is refused", d.paste, false)
+
+; -------------------------------------------------------------- empty flag
+WriteFlag("")
+a := Product.ReadArming(flag)
+Check("an empty arming file arms nothing", a.armed["history"], false)
+Check("an empty arming file is not a problem", a.problems.Length, 0)
+
+; The first line is the word list; later lines are for the owner's notes.
+WriteFlag("history`nthis line is a note and must not arm capture")
+a := Product.ReadArming(flag)
+Check("only the first line is read for words", a.armed["capture"], false)
+Check("the first line still arms history", a.armed["history"], true)
+
+; A settings problem must reach the caller through Decide.
+s := Map("values", Map(), "problems", ["No settings file; using defaults."])
+WriteFlag("history")
+a := Product.ReadArming(flag)
+d := Product.Decide(s, a)
+CheckTrue("a settings problem is passed on", d.problems.Length >= 1)
+
+; -------------------------------------------------------------- the database
+Check("a missing database is not opened", Product.CheckDatabase(scratch).ok, false)
+Check("a missing database says why", Product.CheckDatabase(scratch).reason, "no_history")
+
+; A truly empty file, not one holding a byte-order mark: FileAppend("") still
+; writes the BOM, which would be 3 bytes of content and pass the size check.
+if FileExist(scratch)
+    FileDelete(scratch)
+fh := FileOpen(scratch, "w")
+fh.Close()
+Check("an empty file is not opened", Product.CheckDatabase(scratch).ok, false)
+Check("an empty file says why", Product.CheckDatabase(scratch).reason, "empty_file")
+
+FileAppend("x", scratch, "UTF-8")
+sizeBefore := FileGetSize(scratch)
+Check("a file with content is accepted", Product.CheckDatabase(scratch).ok, true)
+Check("an accepted file has no reason", Product.CheckDatabase(scratch).reason, "")
+Check("the accepted path is reported back", Product.CheckDatabase(scratch).path, scratch)
+Check("checking a database does not resize it", FileGetSize(scratch), sizeBefore)
+
+; -------------------------------------------------------------- intake
+; The intake rule: text in, a card of the right kind out. A disposable database
+; and synthetic strings only; nothing here reads the clipboard.
+idb := A_ScriptDir . "\_product_intake.db"
+for f in [idb, idb "-wal", idb "-shm"]
+    if FileExist(f)
+        FileDelete(f)
+SQLiteTest.Init(idb)
+Cards.EnsureSchema()
+
+r := Product.IntakeText("hello there", "notepad.exe", "Untitled")
+Check("intake stores a plain line", r.status, "inserted")
+Check("intake labels a plain line text", r.kind, "text")
+CheckTrue("intake returns an id", r.id > 0)
+
+r := Product.IntakeText("https://example.com/one", "chrome.exe", "Example")
+Check("intake labels a bare URL a link", r.kind, "link")
+
+r := Product.IntakeText("a`t1`nb`t2", "excel.exe", "Book1")
+Check("intake labels tab-aligned lines a table", r.kind, "table")
+
+r := Product.IntakeText("if x {`n    y`n}`n    z", "code.exe", "main.ahk")
+Check("intake labels indented lines code", r.kind, "code")
+
+r := Product.IntakeText("just words", "chrome.exe", "Page", true)
+Check("intake labels HTML-only content web", r.kind, "web")
+
+r := Product.IntakeText("")
+Check("intake skips empty text", r.status, "skipped_empty")
+
+; The same text twice is the same card, so a repeated copy is not a new row.
+first := Product.IntakeText("repeat me", "app.exe", "T")
+second := Product.IntakeText("repeat me", "other.exe", "T2")
+Check("a repeated copy refreshes", second.status, "refreshed")
+Check("a repeated copy keeps the same id", second.id, first.id)
+
+Cards.Delete(first.id)
+SQLiteTest.Close()
+for f in [idb, idb "-wal", idb "-shm"]
+    if FileExist(f)
+        FileDelete(f)
+
+; -------------------------------------------------------------- cleanup
+if FileExist(flag)
+    FileDelete(flag)
+if FileExist(scratch)
+    FileDelete(scratch)
+
+Say("")
+Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
+Say(g_fail = 0 ? "ALL_ASSERTIONS_PASS" : "ASSERTIONS_FAILED")
+ExitApp(g_fail = 0 ? 0 : 1)
