@@ -128,16 +128,18 @@ class Cards {
         return {total: total, byKind: byKind}
     }
 
-    static SearchCount(needle, kind := "") {
-        where := Cards._Where(needle, kind)
+    ; $sinceUs is an optional lower bound on timestamp (microseconds, wall clock).
+    ; 0 or omitted means no time narrowing.
+    static SearchCount(needle, kind := "", sinceUs := 0) {
+        where := Cards._Where(needle, kind, sinceUs)
         rows := SQLiteTest.Query("SELECT COUNT(*) AS c FROM items " . where.sql, where.params*)
         return rows[1]["c"]
     }
 
     ; One page of rows, newest first, pinned first. $needle may be empty.
     ; Returns an array of maps with the fields the window draws.
-    static Page(needle, kind, offset, limit) {
-        where := Cards._Where(needle, kind)
+    static Page(needle, kind, offset, limit, sinceUs := 0) {
+        where := Cards._Where(needle, kind, sinceUs)
         sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title,"
             . " copy_count, pinned, image_path, image_w, image_h"
             . " FROM items " . where.sql
@@ -188,7 +190,7 @@ class Cards {
     ;     phrase list; punctuation that is not FTS syntax is neutralised there.
     ;   - The same words are also matched against "source_app source_title" with
     ;     LIKE, so an item with no text is still found by its origin.
-    static _Where(needle, kind) {
+    static _Where(needle, kind, sinceUs := 0) {
         params := []
         clauses := []
         n := Trim(RegExReplace(needle, "\s+", " "))
@@ -206,6 +208,10 @@ class Cards {
         if (kind != "" && kind != "all") {
             clauses.Push("kind = ?")
             params.Push(kind)
+        }
+        if (sinceUs > 0) {
+            clauses.Push("timestamp >= ?")
+            params.Push(sinceUs)
         }
         sql := "WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1")
         return {sql: sql, params: params}

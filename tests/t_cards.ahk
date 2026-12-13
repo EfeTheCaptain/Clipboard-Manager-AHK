@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_cards.ahk
@@ -183,6 +183,21 @@ for q in ["alpha", "beta", "mspaint", "zzzznotpresent", ""] {
     Check("count matches page for [" q "]", Cards.SearchCount(q, "all"), Cards.Page(q, "all", 0, 1000).Length)
 }
 
+; ---------------------------------------------------------- time narrowing
+nowUs := SQLiteTest._WallClockUs()
+old := Cards.Add("time narrow old", "text")
+SQLiteTest.Query("UPDATE items SET timestamp = ? WHERE id = ?", nowUs - 40 * 86400000000, old.id)
+mid := Cards.Add("time narrow mid", "text")
+SQLiteTest.Query("UPDATE items SET timestamp = ? WHERE id = ?", nowUs - 3 * 86400000000, mid.id)
+Check("no time bound sees both", Cards.Page("time narrow", "all", 0, 10).Length, 2)
+Check("7 day bound drops the old row", Cards.Page("time narrow", "all", 0, 10, nowUs - 7 * 86400000000).Length, 1)
+Check("1 day bound drops both", Cards.Page("time narrow", "all", 0, 10, nowUs - 86400000000).Length, 0)
+Check("time bound respected by count", Cards.SearchCount("time narrow", "all", nowUs - 7 * 86400000000), 1)
+Check("time bound composes with kind", Cards.Page("time narrow", "text", 0, 10, nowUs - 7 * 86400000000).Length, 1)
+Check("time bound composes with wrong kind", Cards.Page("time narrow", "link", 0, 10, nowUs - 7 * 86400000000).Length, 0)
+for _, r in [old, mid]
+    Cards.Delete(r.id)
+
 ; ---------------------------------------------------------------------- delete
 del := Cards.Delete(r4.id)
 Check("delete removes one row", del.deleted, 1)
@@ -203,6 +218,9 @@ Say("")
 Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
 Say(g_fail = 0 ? "ALL_ASSERTIONS_PASS" : "ASSERTIONS_FAILED")
 ExitApp(g_fail = 0 ? 0 : 1)
+
+
+
 
 
 
