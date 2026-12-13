@@ -42,6 +42,7 @@
 #Include %A_ScriptDir%\modules\capture.ahk
 #Include %A_ScriptDir%\modules\picker.ahk
 #Include %A_ScriptDir%\modules\recall.ahk
+#Include %A_ScriptDir%\modules\deliver.ahk
 #Include %A_ScriptDir%\modules\store.ahk
 
 ; ------------------------------------------------------------------ own errors
@@ -224,24 +225,34 @@ PlaceText(s) {
     A_Clipboard := s
 }
 
-; The item callback: place it if allowed, then the count and time move. The
-; bookkeeping happens only if the placement actually happened, so a refused
-; image does not look "used".
+; The item callback. The window has already hidden itself and given focus back,
+; and it passes that focus result in. Recall.Place puts the text on the
+; clipboard only if recall was armed with a writer; Deliver then decides whether
+; a Ctrl+V may be sent, sends it if paste was asked for, and reports sent and
+; confirmed as separate facts.
 ;
-; The text is placed first and focus is given back by the window before this
-; returns. Nothing here sends a keystroke: with paste armed, the owner still
-; presses Ctrl+V. That is honest for this build, and it cannot paste into the
-; wrong window.
-OnPick(id) {
+; This is the one place that can type into another application. It does so only
+; when "paste" is in armed.flag, and the keystroke goes only after the target is
+; actually foreground and not higher integrity than this process.
+OnPick(id, focus := 0) {
     if !id
         return
     payload := Recall.Payload(id)
-    res := Recall.Place(payload)
+    target := 0
+    if decide.paste
+        target := Picker.prevHwnd
+    res := Deliver.Run(payload, Recall.Place, Paste.SendPasteKeys, target,
+        decide.paste, 0)
     if res.placed {
         Recall.MarkUsed(id)
         if usingVault
             SecureStore.Save()   ; an explicit pick must be durable, not debounced
     }
+    ; A refusal is not silent: it is written where the startup log is written, so
+    ; "I picked it and nothing pasted" has an answer. No dialog: the caller may
+    ; already be typing elsewhere.
+    if (res.status != "placed" && res.status != "sent")
+        LogStartup("pick " id " status=" res.status " reason=" res.reason)
 }
 
 OnDelete(id) {

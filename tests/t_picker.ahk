@@ -91,7 +91,7 @@ before := Cards.Counts()
 
 ; ------------------------------------------------------------------ open it
 picked := {id: -1}
-OnPick(id) {
+OnPick(id, focus := 0) {
     picked.id := id
 }
 res := Picker.Open(OnPick)

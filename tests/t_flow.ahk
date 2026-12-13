@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_flow.ahk
@@ -85,7 +85,7 @@ Recall.Arm(FakeWriter)
 
 g_picked := 0
 g_used := 0
-OnPick(id) {
+OnPick(id, focus := 0) {
     global g_picked, g_used
     g_picked := id
     if !id

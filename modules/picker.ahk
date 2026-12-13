@@ -397,14 +397,18 @@ class Picker {
     }
 
     ; -------------------------------------------------------------- interaction
+    ; Order matters here and used to be wrong for a paste: the window has to be
+    ; hidden and focus given back BEFORE the caller acts, or a keystroke sent by
+    ; the caller lands on this window instead of the target. So the focus result
+    ; is handed to the callback rather than computed after it.
     static _OnPick(*) {
         n := Picker._SelectedRow()
         id := (n && n <= Picker.rows.Length) ? Picker.rows[n] : 0
-        if Picker.onPick {
-            Picker.onPick.Call(id)
-        }
         Picker.gui.Hide()
-        Picker._RestoreFocus()
+        focus := Picker._RestoreFocus()
+        if Picker.onPick {
+            Picker.onPick.Call(id, focus)
+        }
     }
 
     static _OnClose(*) {
