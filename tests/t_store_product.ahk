@@ -1,9 +1,7 @@
 ; tests/t_store_product.ahk
-; Headless product-store integration test. clipboard.ahk itself is not
-; includable (top-level logic: capture, window, hotkeys, clipboard access),
-; so its vault glue (SavePicture/LoadPicture/DeletePayload/CaptureProductText/
-; CaptureProductImage, clipboard.ahk:423-462) is copied verbatim below the
-; adapters with the plaintext branch intentionally disabled. The real modules
+; Headless product-store integration test driving the real
+; modules/store_wiring.ahk entry points (SavePicture/Store_LoadPicture/
+; DeletePayload/CaptureProductText/CaptureProductImage). The real modules
 ; (store/cards/product/picture/vault/hash/imageput) do all the storage.
 ; NO clipboard/listener/window/hotkey access: nothing is copied, opened, or
 ; shown; every file is created under tests\_store_product\ and is removed.
@@ -23,11 +21,13 @@
 #Include %A_ScriptDir%\..\modules\store.ahk
 #Include %A_ScriptDir%\..\modules\product.ahk
 #Include %A_ScriptDir%\..\modules\picture.ahk
+#Include %A_ScriptDir%\..\modules\store_wiring.ahk
 
 Vault.iterations := 2000  ; keeps this suite quick; production default is 200000
 SecureStore.debounceMs := 60000
 
-usingVault := true  ; the product runs on the sealed vault; adapters honour it
+global usingVault := true
+global load := {values: Map("image_note_mb", 10)}
 
 g_out := A_ScriptDir . "\t_store_product_results.txt"
 if FileExist(g_out)
@@ -71,11 +71,6 @@ idT1 := 0, idT2 := 0, idA := 0, idB := 0
 refA := "", refB := ""
 fpA := "", fpB := ""
 pngA := 0, pngB := 0, lenA := 0, lenB := 0
-; TEST-ONLY stash: the canonical PNG/length/fingerprint of the LAST picture
-; captured by TestCaptureProductImageFromDib, kept for part 2 assertions.
-; The production product never sees these globals.
-g_convPng := 0, g_convLen := 0, g_convFp := ""
-
 ReadBytes(path) {
     f := FileOpen(path, "r", "UTF-8-RAW")
     if !f
@@ -121,79 +116,6 @@ BytesEqual(a, b, len) {
         if (NumGet(a, A_Index - 1, "UChar") != NumGet(b, A_Index - 1, "UChar"))
             return false
     return true
-}
-
-; --------------------------------------------------------------- adapters
-; Vault glue copied from clipboard.ahk (lines 239-306 and 423-462). The
-; plaintext images-folder branch of SavePicture is intentionally never taken
-; here: the product is vault-only in tests, so it returns a named failure
-; instead of writing a file.
-
-TestSavePicture(png, len, fp := "") {
-    ; clipboard.ahk:454-462, vault branch only.
-    global usingVault
-    if !usingVault
-        return {ok: false, ref: "", reason: "test adapter: plaintext branch not used"}
-    try {
-        b := SecureStore.PutBlob(png, len)
-        return {ok: true, ref: "vault:" b.id}
-    } catch as e {
-        return {ok: false, ref: "", reason: e.Message}
-    }
-}
-
-TestLoadPicture(ref) {
-    ; clipboard.ahk:239-248, vault branch only.
-    global usingVault
-    if (SubStr(ref, 1, 6) = "vault:") {
-        if !usingVault
-            return {ok: false}
-        b := SecureStore.GetBlob(SubStr(ref, 7))
-        if !IsObject(b)
-            return {ok: false}
-        return {ok: true, png: b.buf, len: b.len}
-    }
-    return {ok: false}
-}
-
-TestDeletePayload(ref) {
-    ; clipboard.ahk:300-306, vault branch only.
-    global usingVault
-    if (SubStr(ref, 1, 6) = "vault:") {
-        if usingVault
-            SecureStore.DeleteBlob(SubStr(ref, 7))
-        return
-    }
-    ; plaintext branch deliberately not exercised in the test suite.
-}
-
-TestCaptureProductText(text) {
-    ; clipboard.ahk:423-428 (CaptureProductText).
-    global usingVault
-    r := Product.IntakeText(text, "", "")
-    if (usingVault && r.id)
-        SecureStore.MarkDirty()
-    return r
-}
-
-TestCaptureProductImageFromDib(dib, len) {
-    ; clipboard.ahk:436-446 (CaptureProductImage), adapted: the note size is
-    ; unimportant here and the canonical PNG/length/fingerprint are stashed in
-    ; test-only globals so part 2 can compare them across reopen.
-    global usingVault
-    global g_convPng, g_convLen, g_convFp
-    conv := Picture.FromClipboard(dib, len, "dib")
-    if !conv.ok
-        throw Error("picture conversion refused: " conv.reason)
-    fp := Picture.Fingerprint(conv.png, conv.len)
-    g_convPng := conv.png
-    g_convLen := conv.len
-    g_convFp := fp
-    r := Product.IntakeImage(fp, conv.png, conv.len, conv.width, conv.height,
-        "", "", 10, TestSavePicture)
-    if (r.id && usingVault && !r.note)
-        SecureStore.MarkDirty()
-    return r
 }
 
 ; --------------------------------------------------------------- DIB
@@ -247,36 +169,40 @@ Check("vault creation refused with an empty PIN", Product.VaultCreateAllowed(dec
 o := SecureStore.Open(store, pin, true)
 CheckTrue("a new encrypted store opens", o.ok)
 
-; 3. Text capture through the product adapter.
-r1 := TestCaptureProductText(marker . " body text")
+; 3. Text capture through the real product wiring.
+r1 := CaptureProductText(marker . " body text")
 idT1 := r1.id
 CheckTrue("a synthetic text card is inserted", idT1 > 0)
-r2 := TestCaptureProductText("second synthetic row 7788")
+r2 := CaptureProductText("second synthetic row 7788")
 idT2 := r2.id
 CheckTrue("a second synthetic text card is inserted", idT2 > 0)
 
 ; 4. Picture capture: two canonical PNGs, then the same picture again.
+; Test-side conversion of the synthetic DIB obtains canonical bytes for comparison;
+; it never touches the real clipboard.
 dibA := MakeDib32(8, 8, "red")
-ra := TestCaptureProductImageFromDib(dibA, dibA.Size)
+ra := CaptureProductImage(dibA, dibA.Size, "dib")
 idA := ra.id
-pngA := g_convPng
-lenA := g_convLen
-fpA := g_convFp
+convA := Picture.FromClipboard(dibA, dibA.Size, "dib")
+pngA := convA.png
+lenA := convA.len
+fpA := Picture.Fingerprint(convA.png, convA.len)
 fullA := Cards.Full(idA)
 refA := fullA["image_path"]
 CheckTrue("image A is a vault reference", SubStr(refA, 1, 6) = "vault:")
 
 dibB := MakeDib32(6, 4, "blue")
-rb := TestCaptureProductImageFromDib(dibB, dibB.Size)
+rb := CaptureProductImage(dibB, dibB.Size, "dib")
 idB := rb.id
-pngB := g_convPng
-lenB := g_convLen
-fpB := g_convFp
+convB := Picture.FromClipboard(dibB, dibB.Size, "dib")
+pngB := convB.png
+lenB := convB.len
+fpB := Picture.Fingerprint(convB.png, convB.len)
 fullB := Cards.Full(idB)
 refB := fullB["image_path"]
 CheckTrue("image B is a vault reference", SubStr(refB, 1, 6) = "vault:")
 
-ra2 := TestCaptureProductImageFromDib(dibA, dibA.Size)
+ra2 := CaptureProductImage(dibA, dibA.Size, "dib")
 Check("the same picture again is the same card", ra2.id, idA)
 
 c := Cards.Counts()
@@ -299,12 +225,12 @@ Say("MEASURE reopen_ms=" (A_TickCount - t0))
 ; 6. Post-reopen: search index and payload round trip.
 CheckTrue("the synthetic marker is searchable", Cards.SearchCount("5511") >= 1)
 
-ld := TestLoadPicture(refA)
+ld := Store_LoadPicture(refA)
 CheckTrue("image A loads after reopen", ld.ok)
 CheckTrue("image A bytes round trip", BytesEqual(ld.png, pngA, ld.len))
 Check("image A fingerprint matches after reopen", Picture.Fingerprint(ld.png, ld.len), fpA)
 
-ldB := TestLoadPicture(refB)
+ldB := Store_LoadPicture(refB)
 CheckTrue("image B loads and bytes round trip", ldB.ok && BytesEqual(ldB.png, pngB, ldB.len))
 
 ; --------------------------------------------------------------- part 2
@@ -316,7 +242,7 @@ CheckTrue("image B loads and bytes round trip", ldB.ok && BytesEqual(ldB.png, pn
 ;    all of that still holds after a close/reopen.
 del := Cards.Delete(idA)
 Check("deletion reports one row removed", del.deleted, 1)
-TestDeletePayload(del.payload)
+DeletePayload(del.payload)
 blobA := SecureStore.blobDir . "\" . StrLower(SubStr(refA, 7)) . ".cbin"
 blobB := SecureStore.blobDir . "\" . StrLower(SubStr(refB, 7)) . ".cbin"
 CheckTrue("deleted picture's sealed blob gone", !FileExist(blobA))
@@ -327,7 +253,7 @@ o := SecureStore.Open(store, pin, false)
 CheckTrue("reopen after deletion", o.ok)
 gone := Cards.Full(idA)
 CheckTrue("the deleted card is gone from the index", !IsObject(gone) && gone = 0)
-ldB2 := TestLoadPicture(refB)
+ldB2 := Store_LoadPicture(refB)
 CheckTrue("surviving picture intact reopen", ldB2.ok && BytesEqual(ldB2.png, pngB, ldB2.len))
 c2 := Cards.Counts()
 Check("three cards remain after deletion", c2.total, 3)
@@ -453,7 +379,7 @@ Say("UNVERIFIED pin_prompt=masked_InputBox_not_headless_exercised")
 Say("UNVERIFIED put_picture=real_clipboard_write_not_exercised")
 Say("UNVERIFIED from_clipboard_real=real_clipboard_read_not_exercised")
 Say("REOPEN_MODE=in_process_close_then_open")
-Say("ENTRYPOINT_ADAPTERS=copied_verbatim_clipboard.ahk")
+Say("WIRING_MODULE=modules\store_wiring.ahk_imported")
 
 ; 12. Cleanup: on a green run the scratch tree is removed; on a red run the
 ;     artifacts are kept for inspection and reported instead of deleted.
