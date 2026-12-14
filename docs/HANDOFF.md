@@ -45,19 +45,20 @@ desktop is free.
   survive a second reopen), wrong PIN and flipped ciphertext (store and
   sidecar) are refused, and a plaintext-marker scan over every artifact finds
   no marker/token/PIN and no wal/shm/tmp files (positive control included).
-  Measured headlessly: whole test process 737 ms; reopen 0–15 ms. A disposable
+  Measured headlessly: whole `t_store_product` process 737 ms; its in-process reopen was 0–15 ms **at test-only 2,000 PBKDF2 iterations, including derivation — not production cost**. A separate fresh-process run (new process per phase, real wiring module, production 200,000 iterations) measured vault opens 40–53 ms including fresh PIN-to-key derivation. Components: PBKDF2-HMAC-SHA256 via Windows bcrypt with a fresh 16-byte salt per vault; AES-256-GCM sealed store and per-payload sidecars; 12-byte nonce; 16-byte tag; canary check on open. A disposable
   probe with the product modules loaded and a vault open (no listener, window
   or clipboard app) sat at **5.56 MB private working set** (17.93 MB ordinary
   working set), steady over 10 samples. Probe files were deleted after use.
 
   Honest boundary: `clipboard.ahk` cannot be included headlessly (top-level
-  app logic), so the suite copies its five vault wiring functions verbatim as
-  labeled adapters (`SavePicture`/`LoadPicture`/`DeletePayload`/
-  `CaptureProductText`/`CaptureProductImage`) and the real modules do all
-  storage work. Not exercised by it: the masked PIN prompt, the real-clipboard
-  picture write (`PutPicture`), a real clipboard read, and a separate-process
-  reopen (close→open is in-process). The marker scan covers current artifacts
-  only — it says nothing about freed memory or deleted copies.
+  app logic), so the suite imports the real `modules/store_wiring.ahk` (no
+  copied adapters) and the real modules do all storage work. Separate-process
+  reopen is exercised by `tests/fresh_driver.ahk`, driven by
+  `tools/run_fresh_product.ps1`. Not exercised by it: the masked PIN prompt,
+  the real-clipboard picture write (`PutPicture`), and a real clipboard read.
+  The fresh wrapper scans every artifact file recursively. The marker scan
+  covers current artifacts only — it says nothing about freed memory or
+  deleted copies.
 - **Auto-lock**: system-wide idle lock at 1 / 2.5 / 4 / 6 / 12 hours, default 1.
   Capture keeps running while locked; showing the window asks for the PIN again.
 
@@ -81,8 +82,7 @@ switches to the encrypted store and the PIN is asked once at launch.
 - **The hotkey and window coming up on a real, armed launch.** The window is
   exercised by tests and the decision path by `--report`, but no armed launch has
   been performed on your desktop.
-- **A separate-process vault reopen** and the masked PIN prompt at real launch
-  (the product test reopens in-process; the prompt needs a desktop).
+- **The masked PIN prompt at real launch** (the prompt needs a desktop).
 
 ## Known limits, stated honestly
 
