@@ -1,6 +1,6 @@
 # Handoff — Clipboard
 
-Last updated: 2026-12-14. HEAD after this session: `900e7e8`.
+Last updated: 2026-12-14. HEAD after this session: `5198761`.
 
 ## What this is
 
@@ -12,7 +12,8 @@ the capture and storage path is plain AHK reading SQLite.
 
 Both suites green:
 
-- headless: 10 tests, 519 checks, `SUITE_VERDICT=ALL_PASS`
+- headless: 11 tests, 571 checks, `SUITE_VERDICT=ALL_PASS` (includes
+  `tests/t_store_product.ahk`, 52 checks — see below)
 - window: 3 tests (picker 69, flow 21, store-picker 27), `ALL_PASS` on three
   consecutive runs
 
@@ -35,6 +36,28 @@ desktop is free.
   AES-256-GCM, only ciphertext on disk. No plaintext WAL or temp files. Wrong PIN
   and a changed byte both report `unlock_failed`; structural damage reports
   `damaged_store`.
+- **Product storage, end to end** (`tests/t_store_product.ahk`, 52 checks):
+  synthetic text and DIB-converted pictures go through the real `SecureStore` +
+  `Product.IntakeText/IntakeImage` + `Cards` path on a disposable vault —
+  duplicate picture folds to one card/one sealed blob, payload bytes and
+  fingerprint survive a close/reopen byte-exactly, FTS search survives,
+  deleting one picture removes only its blob (the other picture and both texts
+  survive a second reopen), wrong PIN and flipped ciphertext (store and
+  sidecar) are refused, and a plaintext-marker scan over every artifact finds
+  no marker/token/PIN and no wal/shm/tmp files (positive control included).
+  Measured headlessly: whole test process 737 ms; reopen 0–15 ms. A disposable
+  probe with the product modules loaded and a vault open (no listener, window
+  or clipboard app) sat at **5.56 MB private working set** (17.93 MB ordinary
+  working set), steady over 10 samples. Probe files were deleted after use.
+
+  Honest boundary: `clipboard.ahk` cannot be included headlessly (top-level
+  app logic), so the suite copies its five vault wiring functions verbatim as
+  labeled adapters (`SavePicture`/`LoadPicture`/`DeletePayload`/
+  `CaptureProductText`/`CaptureProductImage`) and the real modules do all
+  storage work. Not exercised by it: the masked PIN prompt, the real-clipboard
+  picture write (`PutPicture`), a real clipboard read, and a separate-process
+  reopen (close→open is in-process). The marker scan covers current artifacts
+  only — it says nothing about freed memory or deleted copies.
 - **Auto-lock**: system-wide idle lock at 1 / 2.5 / 4 / 6 / 12 hours, default 1.
   Capture keeps running while locked; showing the window asks for the PIN again.
 
@@ -58,7 +81,8 @@ switches to the encrypted store and the PIN is asked once at launch.
 - **The hotkey and window coming up on a real, armed launch.** The window is
   exercised by tests and the decision path by `--report`, but no armed launch has
   been performed on your desktop.
-- No measurements of open memory or idle cost have been taken on this build.
+- **A separate-process vault reopen** and the masked PIN prompt at real launch
+  (the product test reopens in-process; the prompt needs a desktop).
 
 ## Known limits, stated honestly
 
