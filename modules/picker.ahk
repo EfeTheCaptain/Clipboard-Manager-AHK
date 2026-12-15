@@ -34,6 +34,7 @@ class Picker {
     static tabCtl := 0
     static search := 0
     static timeCtl := 0
+    static vagueCtl := 0
     static preview := 0
     static status := 0
     static tabs := ["All", "Text", "Links", "Code", "Tables", "Web", "Images"]
@@ -42,6 +43,7 @@ class Picker {
     static rows := []          ; id per ListView row, 1-based
     static kind := "all"
     static sinceUs := 0
+    static vague := false
     static loaded := 0         ; rows currently in the control
     static total := 0          ; rows matching the current filter
     static searchTimer := 0
@@ -155,6 +157,11 @@ class Picker {
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
+        ; Off = exact keyword search (every word must match); on = any-word search
+        ; (any word suffices, best matches first). Session-only state, default off.
+        Picker.vagueCtl := g.Add("Checkbox", "x710 y11 w250 h24", "Any-word search")
+        Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
+
         ; The list and the preview belong to the window, not to a tab page.
         ; They are created BEFORE the tab control so that no later control is
         ; reparented into a page: the tabs act as a selector strip, and the same
@@ -194,11 +201,6 @@ class Picker {
     }
 
     ; ---------------------------------------------------------------- filters
-    ; Switching tabs programmatically needs two messages: TCM_SETCURSEL moves
-    ; the strip, and a TCN_SELCHANGE notification makes the dialog manager
-    ; repaint. Sending only the first leaves the strip on the new tab while the
-    ; window still behaves as if the old one were selected, which is a trap the
-    ; probe in this project hit.
     ; Switching tabs programmatically needs two messages: TCM_SETCURSEL moves the
     ; strip, and a TCN_SELCHANGE notification makes the dialog manager repaint.
     ; Sending only the first leaves the strip on the new tab while the window
@@ -271,6 +273,13 @@ class Picker {
         return SQLiteTest._WallClockUs() - consumed * 1000000
     }
 
+    ; Any-word search is session-only state; the checkbox value is 1 when
+    ; checked and 0 when unchecked, so compare explicitly.
+    static _OnVagueChanged(*) {
+        Picker.vague := (Picker.vagueCtl.Value = 1)
+        Picker._Refresh(true)
+    }
+
     static _OnSearchChanged(*) {
         ; Re-run the query shortly after typing stops, not on every keystroke.
         SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
@@ -312,7 +321,9 @@ class Picker {
     static _RefreshInner(reset) {
         needle := Picker.search.Value
         if (reset) {
-            Picker.total := Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
+            Picker.total := Picker.vague
+                ? Cards.SearchCountVague(needle, Picker.kind, Picker.sinceUs)
+                : Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
             Picker.lv.Delete()
             Picker.rows := []
             Picker.loaded := 0
@@ -321,7 +332,9 @@ class Picker {
             Picker._UpdateChrome()
             return
         }
-        page := Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+        page := Picker.vague
+            ? Cards.PageVague(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+            : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
         now := SQLiteTest._WallClockUs()
         for _, row in page {
             Picker.lv.Add("", Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Detail(row), Fmt.Ago(row["timestamp"], now))
