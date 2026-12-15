@@ -185,6 +185,28 @@ class Cards {
         return SQLiteTest.Query(sql, params*)
     }
 
+    ; Vague (OR) recall: any word suffices, ranked by how many words matched.
+    ; Text-like kinds only; images excluded by design.
+    static SearchCountVague(needle, kind := "", sinceUs := 0) {
+        where := Cards._WhereVague(needle, kind, sinceUs)
+        rows := SQLiteTest.Query("SELECT COUNT(*) AS c FROM items " . where.sql, where.params*)
+        return rows[1]["c"]
+    }
+
+    static PageVague(needle, kind, offset, limit, sinceUs := 0) {
+        where := Cards._WhereVague(needle, kind, sinceUs)
+        scoreExpr := where.scoreSql
+        sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title,"
+            . " copy_count, pinned, image_path, image_w, image_h, " . scoreExpr . " AS match_score"
+            . " FROM items " . where.sql
+            . " ORDER BY match_score DESC, pinned DESC, timestamp DESC, id DESC LIMIT ? OFFSET ?"
+        params := where.scoreParams.Clone()
+        for _, p in where.params
+            params.Push(p)
+        params.Push(limit, offset)
+        return SQLiteTest.Query(sql, params*)
+    }
+
     static Full(id) {
         rows := SQLiteTest.Query(
             "SELECT id, text_content, fingerprint, kind, source_app, source_title,"
@@ -241,16 +263,61 @@ class Cards {
                 . " OR (" . Cards._Join(appParts, " AND ") . "))")
             params.InsertAt(1, SQLiteTest.SanitizeFTS5(n))
         }
+        Cards._Filters(clauses, params, kind, sinceUs, false)
+        sql := "WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1")
+        return {sql: sql, params: params}
+    }
+
+    ; Shared kind + timestamp filters. $vague selects the text-like allowlist
+    ; when kind is "" or "all"; exact mode (vague false) keeps every kind.
+    static _Filters(clauses, params, kind, sinceUs, vague) {
         if (kind != "" && kind != "all") {
             clauses.Push("kind = ?")
             params.Push(kind)
+        } else if (vague) {
+            clauses.Push("kind IN ('text','link','code','table','web')")
         }
         if (sinceUs > 0) {
             clauses.Push("timestamp >= ?")
             params.Push(sinceUs)
         }
+    }
+
+    ; Vague (OR) recall WHERE builder.
+    ;
+    ; Stand-in embedding layer-3 recall: this is keyword OR-search, NOT semantic
+    ; embedding. It is an approximation/ranking, not true semantic recall. Exact
+    ; mode (_Where) is unchanged. OR semantics: any single typed word suffices
+    ; instead of every word. Text-like kinds only (text, link, code, table, web);
+    ; images are excluded by design, since an image has no text to match.
+    static _WhereVague(needle, kind, sinceUs := 0) {
+        params := []
+        clauses := []
+        scoreParams := []
+        n := Trim(RegExReplace(needle, "\s+", " "))
+        scoreSql := "0"
+        if (n != "") {
+            words := []
+            for w in StrSplit(n, " ")
+                if (Trim(w) != "")
+                    words.Push(w)
+            groups := []
+            scoreTerms := []
+            for w in words {
+                fts := SQLiteTest.SanitizeFTS5(w)
+                like := "%" . w . "%"
+                group := "(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR (IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) LIKE ?)"
+                groups.Push(group)
+                scoreTerms.Push("CASE WHEN (id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR (IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) LIKE ?) THEN 1 ELSE 0 END")
+                params.Push(fts, like)
+                scoreParams.Push(fts, like)
+            }
+            clauses.Push("(" . Cards._Join(groups, " OR ") . ")")
+            scoreSql := "(" . Cards._Join(scoreTerms, " + ") . ")"
+        }
+        Cards._Filters(clauses, params, kind, sinceUs, true)
         sql := "WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1")
-        return {sql: sql, params: params}
+        return {sql: sql, params: params, scoreSql: scoreSql, scoreParams: scoreParams}
     }
 
     static _Join(arr, sep) {
