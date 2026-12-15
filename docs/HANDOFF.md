@@ -106,3 +106,11 @@ switches to the encrypted store and the PIN is asked once at launch.
    class would upgrade "sent" to "confirmed" where it can actually be read.
 3. **Deduplication policy.** Duplicate folding is current behaviour; whether a
    re-copy should move a row to the top instead is a product choice, not a bug.
+
+## 2026-12-15 — vague (OR) search stand-in
+
+- Commit `061ed19`: feat(search): `Cards.SearchCountVague` / `Cards.PageVague` / internal `Cards._WhereVague` in `modules/cards.ahk`. ANY typed word suffices across `text_content` FTS + `source_app`/`source_title` LIKE; ranked by matched-word count (`match_score` DESC, `pinned` DESC, `timestamp` DESC, `id` DESC).
+- kind empty/all restricted to text/link/code/table/web (`list` and `image` excluded per ROADMAP R5 five-kind set); empty needle = all text-like rows; time narrowing (`sinceUs`) works in vague mode as in exact mode.
+- Exact `Page`/`SearchCount` AND semantics unchanged.
+- Verification: full headless `tests/run_tests.ps1` ALL_PASS (12 tests; new `tests/t_search_vague.ahk` 17/17); independent review PASS round 2 (one blocker claim refuted on cited lines; minors accepted follow-ups: `'list'` omission intentional, redundant `>=3`/`=4` checks harmless). Synthetic data only; app stayed unarmed; no window suite run.
+- NOT done / next: (1) picker toggle NOT wired — `picker.ahk` still only exact `SearchCount`/`Page`; wiring toggle needs owner approval + focus-stealing window suite verification. (2) True semantic/embedding recall (ROADMAP layer 3) still outstanding: needs owner spike against own remembered items; lexical stand-in returns nothing for synonym-only queries.
