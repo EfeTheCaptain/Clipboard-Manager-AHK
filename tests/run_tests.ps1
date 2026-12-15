@@ -23,7 +23,7 @@ if (-not (Test-Path (Join-Path $root 'sqlite3.dll'))) {
 Copy-Item (Join-Path $root 'sqlite3.dll') (Join-Path $here 'sqlite3.dll') -Force
 
 $failed = 0
-foreach ($t in @('t_kinds.ahk', 't_cards.ahk', 't_format.ahk', 't_vault.ahk', 't_settings.ahk', 't_store.ahk', 't_picture.ahk', 't_deliver.ahk', 't_recall.ahk', 't_product.ahk', 't_store_product.ahk', 't_search_vague.ahk', 't_picker_vague.ahk', 't_search_similar.ahk')) {
+foreach ($t in @('t_kinds.ahk', 't_cards.ahk', 't_format.ahk', 't_vault.ahk', 't_settings.ahk', 't_store.ahk', 't_picture.ahk', 't_deliver.ahk', 't_recall.ahk', 't_product.ahk', 't_store_product.ahk', 't_search_vague.ahk', 't_picker_vague.ahk', 't_search_similar.ahk', 't_picker_similar.ahk')) {
     $script = Join-Path $here $t
     $name   = [IO.Path]::GetFileNameWithoutExtension($t)
     $res    = Join-Path $here "${name}_results.txt"

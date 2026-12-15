@@ -44,6 +44,8 @@ class Picker {
     static kind := "all"
     static sinceUs := 0
     static vague := false
+    static similar := false
+    static similarCtl := 0
     static loaded := 0         ; rows currently in the control
     static total := 0          ; rows matching the current filter
     static searchTimer := 0
@@ -150,17 +152,20 @@ class Picker {
         g.MarginX := 10
         g.MarginY := 8
 
-        Picker.search := g.Add("Edit", "x10 y8 w520 h28", "")
+        Picker.search := g.Add("Edit", "x10 y8 w400 h28", "")
         Picker.search.OnEvent("Change", ObjBindMethod(Picker, "_OnSearchChanged"))
 
-        Picker.timeCtl := g.Add("ComboBox", "x540 y8 w160", ["Any time", "Today", "Last 7 days", "Last 30 days"])
+        Picker.timeCtl := g.Add("ComboBox", "x420 y8 w140", ["Any time", "Today", "Last 7 days", "Last 30 days"])
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
         ; Off = exact keyword search (every word must match); on = any-word search
         ; (any word suffices, best matches first). Session-only state, default off.
-        Picker.vagueCtl := g.Add("Checkbox", "x710 y11 w250 h24", "Any-word search")
+        Picker.vagueCtl := g.Add("Checkbox", "x570 y11 w150 h24", "Any-word search")
         Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
+
+        Picker.similarCtl := g.Add("Checkbox", "x730 y11 w240 h24", "Typo/suffix-tolerant search")
+        Picker.similarCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnSimilarChanged"))
 
         ; The list and the preview belong to the window, not to a tab page.
         ; They are created BEFORE the tab control so that no later control is
@@ -277,6 +282,21 @@ class Picker {
     ; checked and 0 when unchecked, so compare explicitly.
     static _OnVagueChanged(*) {
         Picker.vague := (Picker.vagueCtl.Value = 1)
+        if (Picker.vague) {
+            Picker.similar := false
+            if (Picker.similarCtl)
+                Picker.similarCtl.Value := 0
+        }
+        Picker._Refresh(true)
+    }
+
+    static _OnSimilarChanged(*) {
+        Picker.similar := (Picker.similarCtl.Value = 1)
+        if (Picker.similar) {
+            Picker.vague := false
+            if (Picker.vagueCtl)
+                Picker.vagueCtl.Value := 0
+        }
         Picker._Refresh(true)
     }
 
@@ -321,9 +341,13 @@ class Picker {
     static _RefreshInner(reset) {
         needle := Picker.search.Value
         if (reset) {
-            Picker.total := Picker.vague
-                ? Cards.SearchCountVague(needle, Picker.kind, Picker.sinceUs)
-                : Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
+            ; similar = typo/suffix-tolerant trigram ranking, NOT meaning/semantic search.
+            ; Tab counts unchanged (Cards.Counts).
+            Picker.total := Picker.similar
+                ? Cards.SearchCountSimilar(needle, Picker.kind, Picker.sinceUs)
+                : Picker.vague
+                    ? Cards.SearchCountVague(needle, Picker.kind, Picker.sinceUs)
+                    : Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
             Picker.lv.Delete()
             Picker.rows := []
             Picker.loaded := 0
@@ -332,9 +356,11 @@ class Picker {
             Picker._UpdateChrome()
             return
         }
-        page := Picker.vague
-            ? Cards.PageVague(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
-            : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+        page := Picker.similar
+            ? Cards.PageSimilar(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+            : Picker.vague
+                ? Cards.PageVague(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+                : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
         now := SQLiteTest._WallClockUs()
         for _, row in page {
             Picker.lv.Add("", Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Detail(row), Fmt.Ago(row["timestamp"], now))
