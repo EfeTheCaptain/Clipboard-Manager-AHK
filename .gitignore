@@ -78,6 +78,11 @@
 ClipboardImages/
 ClipboardText/
 Inbox/
+# experiments/ - spike scripts + measured RESULTS.md tracked;
+# binaries, local pylibs, logs and raw output stay excluded
+# experiments/embedding_spike/.gitignore
+!/experiments/
+!/experiments/**
 
 
 

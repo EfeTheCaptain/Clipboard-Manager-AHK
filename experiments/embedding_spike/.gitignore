@@ -1,0 +1,6 @@
+models/
+pylibs/
+results/
+spike_markers.txt
+*.log
+__pycache__/
