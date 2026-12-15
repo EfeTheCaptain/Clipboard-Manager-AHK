@@ -270,12 +270,14 @@ class Cards {
 
     ; Shared kind + timestamp filters. $vague selects the text-like allowlist
     ; when kind is "" or "all"; exact mode (vague false) keeps every kind.
+    ; Vague allowlist includes list because a list is pure text (3+ lines under
+    ; ~80 chars); images remain the only excluded kind when kind is "" or "all".
     static _Filters(clauses, params, kind, sinceUs, vague) {
         if (kind != "" && kind != "all") {
             clauses.Push("kind = ?")
             params.Push(kind)
         } else if (vague) {
-            clauses.Push("kind IN ('text','link','code','table','web')")
+            clauses.Push("kind IN ('text','link','code','table','web','list')")
         }
         if (sinceUs > 0) {
             clauses.Push("timestamp >= ?")
@@ -288,8 +290,10 @@ class Cards {
     ; Stand-in embedding layer-3 recall: this is keyword OR-search, NOT semantic
     ; embedding. It is an approximation/ranking, not true semantic recall. Exact
     ; mode (_Where) is unchanged. OR semantics: any single typed word suffices
-    ; instead of every word. Text-like kinds only (text, link, code, table, web);
-    ; images are excluded by design, since an image has no text to match.
+    ; instead of every word. Text-like kinds only (text, link, code, table, web, list);
+    ; list is pure text (3+ lines under ~80 chars), so it is included.
+    ; Images are the only excluded kind when kind is "" or "all", since an
+    ; image has no text to match.
     static _WhereVague(needle, kind, sinceUs := 0) {
         params := []
         clauses := []

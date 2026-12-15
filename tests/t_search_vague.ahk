@@ -65,7 +65,8 @@ Cards.EnsureSchema()
 
 ; ------------------------------------------------------------------- seed data
 ; A contains both query words; B/C each contain one; D none; E has no text hit but
-; its source_title carries a query word; L is a link row; I is an image row.
+; its source_title carries a query word; L is a link row; I is an image row;
+; Lst is a list row (3+ pure-text lines), so it must be in vague recall.
 rA := Product.IntakeText("peculiar purple thing in garage", "notepad.exe", "Untitled")
 rB := Product.IntakeText("purple thing", "notepad.exe", "B title")
 rC := Product.IntakeText("garage door opener", "notepad.exe", "C title")
@@ -73,13 +74,15 @@ rD := Product.IntakeText("unrelated row", "notepad.exe", "D title")
 rL := Product.IntakeText("https://example.com/vague", "chrome.exe", "Example")
 rI := Cards.AddImage("img-fp-sv-1", 10, 10, 100, "C:\synthetic\sv.png", "mspaint.exe", "Paint")
 rE := Product.IntakeText("something else entirely", "app.exe", "purple")
+; List row: 3 pure-text lines under ~80 chars, so Kinds classifies it as 'list'.
+rList := Product.IntakeText("milk`neggs`nrice", "notepad.exe", "shopping")
 
 ; -------------------------------------------------------------- exact sanity
 ; Exact mode keeps its AND semantics: only a row with BOTH words matches.
 Check("exact count purple garage", Cards.SearchCount("purple garage", "all"), 1)
 ep := Cards.Page("purple garage", "all", 0, 100)
 Check("exact page first id", ep.Length ? ep[1]["id"] : 0, rA.id)
-Check("exact empty page includes image", Cards.Page("", "all", 0, 100).Length, 7)
+Check("exact empty page includes image", Cards.Page("", "all", 0, 100).Length, 8)
 Check("exact no match", Cards.SearchCount("zzzznotpresent", "all"), 0)
 
 ; -------------------------------------------------------------- vague mode
@@ -101,11 +104,23 @@ Check("vague ranking first id", vpr.Length ? vpr[1]["id"] : 0, rA.id)
 
 ; -------------------------------------------------------------- kind restriction
 ; Empty kind excludes the image row.
-Check("vague empty kind excludes image", Cards.SearchCountVague("", "", 0), 6)
+Check("vague empty kind excludes image", Cards.SearchCountVague("", "", 0), 7)
 ; Kind link returns only the link row.
 Check("vague kind link count", Cards.SearchCountVague("", "link", 0), 1)
 vpl := Cards.PageVague("", "link", 0, 10)
 Check("vague kind link first id", vpl.Length ? vpl[1]["id"] : 0, rL.id)
+; The list row is stored with kind 'list' and is included in vague recall.
+Check("seeded list row kind", Cards.Full(rList.id)["kind"], "list")
+vListRows := Cards.PageVague("", "", 0, 100)
+foundList := false
+for _, row in vListRows
+    if (row["id"] = rList.id)
+        foundList := true
+CheckTrue("vague empty kind includes list row", foundList)
+; Kind list returns only the list row.
+Check("vague kind list count", Cards.SearchCountVague("", "list", 0), 1)
+vplList := Cards.PageVague("", "list", 0, 10)
+Check("vague kind list first id", vplList.Length ? vplList[1]["id"] : 0, rList.id)
 ; Image-only word does not surface the image row in vague mode.
 Check("vague excludes image by source word", Cards.SearchCountVague("paint", "", 0), 0)
 
@@ -137,7 +152,7 @@ Loop pages {
 CheckTrue("vague paging covers all rows exactly once", ok && collected = totalVague && seen.Count = totalVague)
 
 ; -------------------------------------------------------------- empty needle
-Check("empty vague = all text-like rows", Cards.SearchCountVague("", "", 0), 7)
+Check("empty vague = all text-like rows", Cards.SearchCountVague("", "", 0), 8)
 
 ; -------------------------------------------------------------- cleanup
 if (g_fail = 0) {
