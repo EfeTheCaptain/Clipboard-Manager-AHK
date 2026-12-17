@@ -69,15 +69,16 @@ SecureStore.MarkDirty()
 return MeaningStore.Ok()
 }
 static _ActiveModel() {
-rows := SQLiteTest.Query("SELECT model_id, revision, dims, quant_format, input_version, snapshot_max_item_id, activation_deadline_at FROM meaning_models WHERE status = 'active' LIMIT 1")
+rows := SQLiteTest.Query("SELECT model_id, revision, dims, quant_format, input_version, status, snapshot_max_item_id, activation_deadline_at FROM meaning_models WHERE status = 'active' LIMIT 1")
 return (rows.Length > 0) ? rows[1] : 0
 }
 static _CurrentModel() {
-act := MeaningStore._ActiveModel()
-if (act != 0)
-return act
-rows := SQLiteTest.Query("SELECT model_id, revision, dims, quant_format, input_version, snapshot_max_item_id, activation_deadline_at FROM meaning_models WHERE status = 'building' ORDER BY snapshot_started_at DESC LIMIT 1")
-return (rows.Length > 0) ? rows[1] : 0
+; A building generation owns indexing work; the active generation stays
+; readable for search until the atomic switch. Never index into the old one.
+rows := SQLiteTest.Query("SELECT model_id, revision, dims, quant_format, input_version, status, snapshot_max_item_id, activation_deadline_at FROM meaning_models WHERE status = 'building' ORDER BY snapshot_started_at DESC LIMIT 1")
+if (rows.Length > 0)
+return rows[1]
+return MeaningStore._ActiveModel()
 }
 static RegisterModel(identity, deadlineMs) {
 if (!MeaningStore.Guard())
@@ -456,5 +457,213 @@ static CloseCanonical(handle) {
         handle["closed"] := 1
     }
     return true
+}
+
+static _RetireGeneration(row) {
+    ; Retirement is derived-row only: original history is never touched.
+    if (!MeaningStore.Guard() || row = 0) {
+        return false
+    }
+    MeaningStore._Run("UPDATE meaning_models SET status = 'retired' WHERE model_id = ? AND revision = ? AND input_version = ? AND status = 'active'", row["model_id"], row["revision"], Integer(row["input_version"]))
+    MeaningStore._Run("DELETE FROM meaning_items WHERE model_id = ? AND revision = ? AND input_version = ?", row["model_id"], row["revision"], Integer(row["input_version"]))
+    MeaningStore._Run("DELETE FROM meaning_vectors WHERE model_id = ? AND revision = ? AND input_version = ?", row["model_id"], row["revision"], Integer(row["input_version"]))
+    SecureStore.MarkDirty()
+    return true
+}
+
+static _SnapshotState(modelId, revision, iv) {
+    rows := SQLiteTest.Query("SELECT status, COUNT(*) AS c FROM meaning_items WHERE model_id = ? AND revision = ? AND input_version = ? AND is_snapshot = 1 GROUP BY status", modelId, revision, Integer(iv))
+    s := Map("pending", 0, "indexing", 0, "ready", 0, "error", 0)
+    for _, r in rows {
+        if (s.Has(r["status"])) {
+            s[r["status"]] := Integer(r["c"])
+        }
+    }
+    return s
+}
+
+static ActivateIfDue(nowMs) {
+    if (!MeaningStore.Guard()) {
+        return false
+    }
+    rows := SQLiteTest.Query("SELECT model_id, revision, input_version, activation_deadline_at FROM meaning_models WHERE status = 'building' ORDER BY snapshot_started_at DESC")
+    for _, m in rows {
+        mid := m["model_id"], rev := m["revision"], iv := Integer(m["input_version"])
+        st := MeaningStore._SnapshotState(mid, rev, iv)
+        early := (st["pending"] = 0 && st["indexing"] = 0 && st["ready"] > 0)
+        due := (Integer(nowMs) >= Integer(m["activation_deadline_at"]))
+        if (!early && !due) {
+            continue
+        }
+        if (st["ready"] = 0) {
+            if (due) {
+                MeaningStore._Run("UPDATE meaning_models SET status = 'failed', activation_error = 'activation_deadline_no_ready' WHERE model_id = ? AND revision = ? AND input_version = ? AND status = 'building'", mid, rev, iv)
+                SecureStore.MarkDirty()
+                return MeaningStore.Err("activation_deadline_no_ready")
+            }
+            continue
+        }
+        SQLiteTest.Exec("BEGIN IMMEDIATE")
+        try {
+            old := SQLiteTest.Query("SELECT model_id, revision, input_version FROM meaning_models WHERE status = 'active'")
+            if (old.Length > 0) {
+                MeaningStore._Run("UPDATE meaning_models SET status = 'retired' WHERE model_id = ? AND revision = ? AND input_version = ? AND status = 'active'", old[1]["model_id"], old[1]["revision"], Integer(old[1]["input_version"]))
+                MeaningStore._Run("DELETE FROM meaning_items WHERE model_id = ? AND revision = ? AND input_version = ?", old[1]["model_id"], old[1]["revision"], Integer(old[1]["input_version"]))
+                MeaningStore._Run("DELETE FROM meaning_vectors WHERE model_id = ? AND revision = ? AND input_version = ?", old[1]["model_id"], old[1]["revision"], Integer(old[1]["input_version"]))
+            }
+            MeaningStore._Run("UPDATE meaning_models SET status = 'active', activated_at = ?, activation_error = '' WHERE model_id = ? AND revision = ? AND input_version = ? AND status = 'building'", Integer(nowMs), mid, rev, iv)
+            SQLiteTest.Exec("COMMIT")
+        } catch as e {
+            try {
+                SQLiteTest.Exec("ROLLBACK")
+            }
+            return MeaningStore.Err("activation_failed")
+        }
+        SecureStore.MarkDirty()
+        return MeaningStore.Ok()
+    }
+    return false
+}
+
+static Progress() {
+    if (!MeaningStore.Guard()) {
+        return 0
+    }
+    cur := MeaningStore._CurrentModel()
+    if (cur = 0) {
+        return 0
+    }
+    rows := SQLiteTest.Query("SELECT status, COUNT(*) AS c FROM meaning_items WHERE model_id = ? AND revision = ? AND input_version = ? GROUP BY status", cur["model_id"], cur["revision"], Integer(cur["input_version"]))
+    s := Map("status", cur["status"], "pending", 0, "indexing", 0, "ready", 0, "error", 0, "deadlineAt", Integer(cur["activation_deadline_at"]))
+    total := 0
+    for _, r in rows {
+        n := Integer(r["c"])
+        total += n
+        if (s.Has(r["status"])) {
+            s[r["status"]] := n
+        }
+    }
+    s["total"] := total
+    return s
+}
+
+static RetryErrors() {
+    if (!MeaningStore.Guard()) {
+        return false
+    }
+    cur := MeaningStore._Cur()
+    if (cur = 0) {
+        return false
+    }
+    MeaningStore._Run("DELETE FROM meaning_vectors WHERE item_id IN (SELECT item_id FROM meaning_items WHERE model_id = ? AND revision = ? AND input_version = ? AND status = 'error')", cur["model_id"], cur["revision"], Integer(cur["input_version"]))
+    MeaningStore._Run("UPDATE meaning_items SET status = 'pending', attempts = 0, error_code = '' WHERE model_id = ? AND revision = ? AND input_version = ? AND status = 'error'", cur["model_id"], cur["revision"], Integer(cur["input_version"]))
+    SecureStore.MarkDirty()
+    return true
+}
+
+static Candidates(kind, sinceUs) {
+    out := []
+    if (!MeaningStore.Guard()) {
+        return out
+    }
+    act := MeaningStore._ActiveModel()
+    if (act = 0) {
+        return out
+    }
+    k := (kind = "") ? "all" : kind
+    if (k = "image") {
+        return out
+    }
+    if (k != "all" && !InStr("|text|link|code|table|web|list|", "|" . k . "|")) {
+        return out
+    }
+    where := "i.kind IN ('text','link','code','table','web','list')"
+    params := [act["model_id"], act["revision"], Integer(act["input_version"])]
+    if (k != "all") {
+        where .= " AND i.kind = ?"
+        params.Push(k)
+    }
+    if (Integer(sinceUs) > 0) {
+        where .= " AND i.timestamp >= ?"
+        params.Push(Integer(sinceUs))
+    }
+    sql := "SELECT mi.item_id FROM meaning_items mi JOIN items i ON i.id = mi.item_id WHERE mi.model_id = ? AND mi.revision = ? AND mi.input_version = ? AND mi.status = 'ready' AND " . where . " ORDER BY i.pinned DESC, i.timestamp DESC, i.id DESC"
+    rows := SQLiteTest.Query(sql, params*)
+    for _, r in rows {
+        out.Push(Integer(r["item_id"]))
+    }
+    return out
+}
+
+static ReadVectorBatch(cursor, byteBudget) {
+    aid := 0, aci := 0
+    if (IsObject(cursor) && cursor is Map) {
+        aid := Integer(cursor.Has("item_id") ? cursor["item_id"] : 0)
+        aci := Integer(cursor.Has("chunk_index") ? cursor["chunk_index"] : 0)
+    } else {
+        aid := Integer(cursor)
+    }
+    out := Map("items", [], "next", Map("item_id", aid, "chunk_index", aci), "eof", false, "bytes", 0)
+    if (!MeaningStore.Guard()) {
+        out["eof"] := true
+        return out
+    }
+    act := MeaningStore._ActiveModel()
+    if (act = 0) {
+        out["eof"] := true
+        return out
+    }
+    budget := Integer(byteBudget)
+    if (budget < 1) {
+        budget := 65536
+    }
+    rows := SQLiteTest.Query("SELECT item_id, chunk_index FROM meaning_vectors WHERE model_id = ? AND revision = ? AND input_version = ? AND (item_id > ? OR (item_id = ? AND chunk_index > ?)) ORDER BY item_id, chunk_index LIMIT 128", act["model_id"], act["revision"], Integer(act["input_version"]), aid, aid, aci)
+    used := 0, stopped := false
+    for _, r in rows {
+        id := Integer(r["item_id"]), ci := Integer(r["chunk_index"])
+        v := MeaningStore._ReadBlob("SELECT vector FROM meaning_vectors WHERE item_id = ? AND model_id = ? AND revision = ? AND input_version = ? AND chunk_index = ?", id, act["model_id"], act["revision"], Integer(act["input_version"]), ci)
+        if (v = 0) {
+            continue
+        }
+        if (used + v.Size > budget && out["items"].Length > 0) {
+            stopped := true
+            break
+        }
+        out["items"].Push(Map("item_id", id, "chunk_index", ci, "vector", v))
+        used += v.Size
+        out["next"] := Map("item_id", id, "chunk_index", ci + 1)
+    }
+    out["bytes"] := used
+    out["eof"] := (!stopped && rows.Length < 128)
+    return out
+}
+
+static HydratePage(ids) {
+    out := Map("items", [], "bytes", 0)
+    if (!MeaningStore.Guard() || !IsObject(ids)) {
+        return out
+    }
+    act := MeaningStore._ActiveModel()
+    if (act = 0) {
+        return out
+    }
+    for _, id in ids {
+        st := SQLiteTest.Query("SELECT status FROM meaning_items WHERE item_id = ? AND model_id = ? AND revision = ? AND input_version = ?", Integer(id), act["model_id"], act["revision"], Integer(act["input_version"]))
+        if (st.Length = 0 || st[1]["status"] != "ready") {
+            continue
+        }
+        rows := SQLiteTest.Query("SELECT chunk_index FROM meaning_vectors WHERE item_id = ? AND model_id = ? AND revision = ? AND input_version = ? ORDER BY chunk_index", Integer(id), act["model_id"], act["revision"], Integer(act["input_version"]))
+        chunks := []
+        for _, r in rows {
+            v := MeaningStore._ReadBlob("SELECT vector FROM meaning_vectors WHERE item_id = ? AND model_id = ? AND revision = ? AND input_version = ? AND chunk_index = ?", Integer(id), act["model_id"], act["revision"], Integer(act["input_version"]), Integer(r["chunk_index"]))
+            if (v = 0) {
+                continue
+            }
+            chunks.Push(v)
+            out["bytes"] += v.Size
+        }
+        out["items"].Push(Map("item_id", Integer(id), "chunks", chunks))
+    }
+    return out
 }
 }
