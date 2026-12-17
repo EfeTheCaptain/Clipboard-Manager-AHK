@@ -55,11 +55,16 @@
 !/modules/
 !/modules/**
 
+# Python bytecode from sidecar tests is output, not source.
+__pycache__/
+*.pyc
+
 # tests/ - synthetic tests that need no clipboard and no real history.
 # Their result files are output, not source.
 !/tests/
 !/tests/**
 /tests/*_results.txt
+/tests/*_stderr.txt
 /tests/*.db
 /tests/*.db-wal
 /tests/*.db-shm
