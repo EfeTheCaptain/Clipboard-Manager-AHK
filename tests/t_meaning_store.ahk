@@ -361,6 +361,117 @@ for _, id in resumes
 CheckTrue("discarded item is offered for indexing again", seesResumed)
 CheckTrue("discarded item is not ready", SQLiteTest.Query("SELECT status FROM meaning_items WHERE item_id = ?", rid)[1]["status"] != "ready")
 
+; 13d. Bounded canonical streaming. The reader must deliver the exact SPEC A4
+; document in small frames, split UTF-8 characters only at safe boundaries,
+; and stream an item larger than 4 MiB without a whole-item buffer.
+Utf8Exact(str) {
+    n := StrPut(str, "UTF-8") - 1
+    roomy := Buffer(n + 1, 0)
+    if (n > 0)
+        StrPut(str, roomy.Ptr, "UTF-8")
+    exact := Buffer(n, 0)
+    if (n > 0)
+        DllCall("kernel32.dll\RtlMoveMemory", "Ptr", exact.Ptr, "Ptr", roomy.Ptr, "UPtr", n)
+    return exact
+}
+SameBytes(a, b) {
+    if (a.Size != b.Size)
+        return false
+    Loop a.Size
+        if (NumGet(a, A_Index - 1, "UChar") != NumGet(b, A_Index - 1, "UChar"))
+            return false
+    return true
+}
+FrameRoundTrips(f) {
+    s := StrGet(f["bytes"].Ptr, f["bytes"].Size, "UTF-8")
+    return SameBytes(Utf8Exact(s), f["bytes"])
+}
+StreamFrames(handle, maxBytes, &frames) {
+    frames := []
+    Loop {
+        f := MeaningStore.ReadCanonical(handle, maxBytes)
+        if (f = 0)
+            return false
+        frames.Push(f)
+        if (f["eof"])
+            return true
+        if (frames.Length > 20000)
+            return false
+    }
+}
+ConcatFrames(frames, total) {
+    out := Buffer(total, 0)
+    off := 0
+    for _, f in frames {
+        n := f["bytes"].Size
+        if (n > 0)
+            DllCall("kernel32.dll\RtlMoveMemory", "Ptr", out.Ptr + off, "Ptr", f["bytes"].Ptr, "UPtr", n)
+        off += n
+    }
+    return out
+}
+
+Check("OpenCanonical missing item returns 0", MeaningStore.OpenCanonical(999999999), 0)
+cid := Cards.Add("café ☕ 漢字 😀 tail", "text", "notepad.exe", "Untitled — café").id
+row := SQLiteTest.Query("SELECT text_content, IFNULL(source_app, '') AS sa, IFNULL(source_title, '') AS st FROM items WHERE id = ?", cid)[1]
+h := MeaningStore.OpenCanonical(cid)
+CheckTrue("OpenCanonical returns handle", IsObject(h) && h is Map)
+frames := []
+CheckTrue("small canonical frames stream to eof", StreamFrames(h, 13, &frames))
+total := 0
+bounded := true
+roundTrips := true
+eofOk := true
+for i, f in frames {
+    n := f["bytes"].Size
+    total += n
+    if (n > 13 || n = 0)
+        bounded := false
+    if (!FrameRoundTrips(f))
+        roundTrips := false
+    if (f["eof"] != (i = frames.Length))
+        eofOk := false
+}
+CheckTrue("split UTF-8 needs several frames", frames.Length > 2)
+CheckTrue("canonical frames stay within bound and are non-empty", bounded)
+CheckTrue("every canonical frame ends on a UTF-8 boundary", roundTrips)
+CheckTrue("eof appears only on the last frame", eofOk)
+expected := Utf8Exact(row["text_content"] . "`nSource app: " . row["sa"] . "`nSource title: " . row["st"])
+CheckTrue("split UTF-8 canonical bytes match SPEC A4 exactly", SameBytes(ConcatFrames(frames, total), expected))
+MeaningStore.CloseCanonical(h)
+badH := Map("closed", 1)
+Check("ReadCanonical rejects a closed handle", MeaningStore.ReadCanonical(badH, 64), 0)
+h2 := MeaningStore.OpenCanonical(cid)
+Check("ReadCanonical rejects tiny frames", MeaningStore.ReadCanonical(h2, 4), 0)
+MeaningStore.CloseCanonical(h2)
+
+unit := ""
+Loop 65536
+    unit .= "x"
+big := unit
+Loop 6
+    big .= big
+big .= unit
+bid := Cards.Add(big, "text", "big.exe", "Big").id
+brow := SQLiteTest.Query("SELECT length(CAST(text_content AS BLOB)) AS tl, IFNULL(source_app, '') AS sa, IFNULL(source_title, '') AS st FROM items WHERE id = ?", bid)[1]
+bmeta := "`nSource app: " . brow["sa"] . "`nSource title: " . brow["st"]
+wantTotal := Integer(brow["tl"]) + StrPut(bmeta, "UTF-8") - 1
+CheckTrue("synthetic item exceeds 4 MiB", Integer(brow["tl"]) > 4 * 1024 * 1024)
+bh := MeaningStore.OpenCanonical(bid)
+bframes := []
+CheckTrue(">4 MiB item streams to eof", StreamFrames(bh, 65536, &bframes))
+bsum := 0
+bover := 0
+for _, f in bframes {
+    bsum += f["bytes"].Size
+    if (f["bytes"].Size > 65536)
+        bover++
+}
+CheckTrue(">4 MiB item needs many bounded frames", bframes.Length > 60)
+CheckTrue(">4 MiB item delivers every canonical byte", bsum = wantTotal)
+Check("no frame exceeds 64 KiB bound", bover, 0)
+MeaningStore.CloseCanonical(bh)
+
 ; 14. History safety: deleting derived tables never touches items.
 itemsBefore := SQLiteTest.Query("SELECT count(*) AS c FROM items")[1]["c"]
 SQLiteTest.Query("DELETE FROM meaning_vectors")

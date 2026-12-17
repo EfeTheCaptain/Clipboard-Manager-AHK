@@ -330,4 +330,131 @@ MeaningStore._Run("DELETE FROM meaning_vectors WHERE item_id = ? AND model_id = 
 SecureStore.MarkDirty()
 return true
 }
+
+static _Utf8FrameEnd(buf, len) {
+    ; Returns how many leading bytes of buf end on a UTF-8 boundary. A frame must
+    ; never cut a character, because the coordinator decodes and hashes each frame
+    ; independently, so a split sequence would change the bytes it commits to.
+    if (len = 0) {
+        return 0
+    }
+    back := (len < 4) ? len : 4
+    i := len
+    Loop back {
+        b := NumGet(buf, i - 1, "UChar")
+        if ((b & 0xC0) != 0x80) {
+            need := 1
+            if ((b & 0xE0) = 0xC0) {
+                need := 2
+            } else if ((b & 0xF0) = 0xE0) {
+                need := 3
+            } else if ((b & 0xF8) = 0xF0) {
+                need := 4
+            }
+            avail := len - i + 1
+            return (avail >= need) ? len : (i - 1)
+        }
+        i--
+    }
+    return len
+}
+
+static OpenCanonical(itemId) {
+    ; Opens one item's canonical document for bounded streaming. The document is
+    ; text_content plus the pinned source lines, so it is addressed as bytes:
+    ; substr over CAST(... AS BLOB) slices without materialising a multi-megabyte
+    ; item, which SQLiteTest.Query always does. Returns a handle Map, or 0.
+    if (!MeaningStore.Guard()) {
+        return 0
+    }
+    rows := SQLiteTest.Query("SELECT length(CAST(text_content AS BLOB)) AS tl, IFNULL(source_app, '') AS sa, IFNULL(source_title, '') AS st FROM items WHERE id = ?", Integer(itemId))
+    if (rows.Length = 0) {
+        return MeaningStore.Err("item_not_found")
+    }
+    tl := (rows[1]["tl"] = "") ? 0 : Integer(rows[1]["tl"])
+    ; SPEC A4 fixes this document byte for byte: text_content + "\nSource app: " +
+    ; source_app + "\nSource title: " + source_title, with null metadata empty. The
+    ; sidecar must see exactly these bytes or its vectors match no stored item.
+    meta := "`nSource app: " . rows[1]["sa"] . "`nSource title: " . rows[1]["st"]
+    metaSize := StrPut(meta, "UTF-8") - 1
+    ; StrPut writes a trailing NUL, so the buffer needs one more byte than the
+    ; logical length (same roomy-then-exact idiom proven in hash.ahk:124-128).
+    mb := Buffer(metaSize + 1, 0)
+    if (metaSize > 0) {
+        StrPut(meta, mb, "UTF-8")
+    }
+    return Map("id", Integer(itemId), "tl", tl, "meta", mb, "total", tl + metaSize, "pos", 1, "closed", 0)
+}
+
+static ReadCanonical(handle, maxBytes) {
+    ; One bounded frame of the document opened by OpenCanonical, at most maxBytes,
+    ; always ending on a UTF-8 boundary. Returns Map("bytes", Buffer, "eof", bool)
+    ; or 0. The caller hashes the bytes it receives and never asks for the item.
+    if (!MeaningStore.Guard()) {
+        return 0
+    }
+    if (!IsObject(handle) || !(handle is Map) || Integer(handle["closed"]) != 0) {
+        return MeaningStore.Err("bad_handle")
+    }
+    want := Integer(maxBytes)
+    if (want < 8) {
+        return MeaningStore.Err("frame_too_small")
+    }
+    if (want > 65536) {
+        want := 65536
+    }
+    pos := Integer(handle["pos"])
+    total := Integer(handle["total"])
+    if (pos > total) {
+        return Map("bytes", Buffer(0, 0), "eof", true)
+    }
+    remain := total - pos + 1
+    take := (remain < want) ? remain : want
+    tl := Integer(handle["tl"])
+    buf := Buffer(take, 0)
+    filled := 0
+    if (pos <= tl) {
+        textTake := (pos + take - 1 <= tl) ? take : (tl - pos + 1)
+        chunk := MeaningStore._ReadBlob("SELECT substr(CAST(text_content AS BLOB), ?, ?) AS v FROM items WHERE id = ?", Integer(pos), Integer(textTake), Integer(handle["id"]))
+        if (chunk = 0) {
+            return 0
+        }
+        if (chunk.Size != textTake) {
+            return MeaningStore.Err("frame_length_mismatch")
+        }
+        DllCall("kernel32.dll\RtlMoveMemory", "Ptr", buf.Ptr, "Ptr", chunk.Ptr, "UPtr", textTake)
+        filled := textTake
+    }
+    if (filled < take) {
+        metaStart := (pos + filled) - tl
+        metaBuf := handle["meta"]
+        metaTake := take - filled
+        if (metaStart + metaTake - 1 > metaBuf.Size) {
+            metaTake := metaBuf.Size - metaStart + 1
+        }
+        if (metaTake > 0) {
+            DllCall("kernel32.dll\RtlMoveMemory", "Ptr", buf.Ptr + filled, "Ptr", metaBuf.Ptr + (metaStart - 1), "UPtr", metaTake)
+            filled += metaTake
+        }
+    }
+    keep := MeaningStore._Utf8FrameEnd(buf, filled)
+    if (keep > 0 && (pos + keep - 1) < total) {
+        filled := keep
+    }
+    handle["pos"] := pos + filled
+    out := Buffer(filled, 0)
+    if (filled > 0) {
+        DllCall("kernel32.dll\RtlMoveMemory", "Ptr", out.Ptr, "Ptr", buf.Ptr, "UPtr", filled)
+    }
+    return Map("bytes", out, "eof", (Integer(handle["pos"]) > total))
+}
+
+static CloseCanonical(handle) {
+    ; Nothing is held open between frames: the statement is prepared once and
+    ; reset, so closing only retires the handle.
+    if (IsObject(handle) && handle is Map) {
+        handle["closed"] := 1
+    }
+    return true
+}
 }
