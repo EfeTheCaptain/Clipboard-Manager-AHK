@@ -13,6 +13,9 @@ class MeaningRuntime {
     static pipeName := ""
     static readOv := 0
     static writeOv := 0
+    static connectOv := 0
+    static connectIssued := 0
+    static readDone := 0
     static readBuf := 0
     static accBuf := 0
     static accLen := 0
@@ -102,7 +105,7 @@ class MeaningRuntime {
                 return false
             }
         }
-        h := DllCall("CreateNamedPipe", "Str", MeaningRuntime.pipeName, "UInt", 3, "UInt", 0, "UInt", 1, "UInt", 65536, "UInt", 65536, "UInt", 0, "Ptr", sa, "Ptr")
+        h := DllCall("CreateNamedPipe", "Str", MeaningRuntime.pipeName, "UInt", 1073741827, "UInt", 8, "UInt", 1, "UInt", 65536, "UInt", 65536, "UInt", 0, "Ptr", sa, "Ptr")
         if (h = -1 || h = 0) {
             MeaningRuntime.lastError := "pipe_create_failed"
             return false
@@ -111,6 +114,9 @@ class MeaningRuntime {
         MeaningRuntime.readBuf := Buffer(65536, 0)
         MeaningRuntime.accBuf := Buffer(65540, 0)
         MeaningRuntime.accLen := 0
+        MeaningRuntime.connectOv := 0
+        MeaningRuntime.connectIssued := 0
+        MeaningRuntime.readDone := 0
         return true
     }
 
@@ -171,6 +177,14 @@ try {
         return o
     }
 
+    static FreeOv(ov) {
+        if (ov = 0)
+            return
+        hEv := NumGet(ov, A_PtrSize * 3, "Ptr")
+        if (hEv)
+            DllCall("CloseHandle", "Ptr", hEv, "Int")
+    }
+
     static IsConnected() {
         return MeaningRuntime.state = "ready"
     }
@@ -196,7 +210,7 @@ try {
         MeaningRuntime.tShutdown := A_TickCount
         if !DllCall("WriteFile", "Ptr", MeaningRuntime.hPipe, "Ptr", fr.Ptr, "UInt", fr.Size, "UIntP", &nw := 0, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.writeOv), "Int") {
             err := DllCall("GetLastError", "UInt")
-            if (err != 997) {
+            if (err != 997 && err != 996) {
                 MeaningRuntime.Fail((err = 109) ? "closed" : "protocol_error")
                 return 0
             }
@@ -218,29 +232,53 @@ try {
     }
 
     static PollConnect() {
-        if DllCall("ConnectNamedPipe", "Ptr", MeaningRuntime.hPipe, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.readOv), "Int") {
+        if (!MeaningRuntime.connectIssued) {
+            MeaningRuntime.connectOv := MeaningRuntime.NewOv()
+            MeaningRuntime.connectIssued := 1
+            if DllCall("ConnectNamedPipe", "Ptr", MeaningRuntime.hPipe, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.connectOv), "Int") {
+                MeaningRuntime.GotConnection()
+                return
+            }
+            err := DllCall("GetLastError", "UInt")
+            if (err = 535) {
+                MeaningRuntime.GotConnection()
+                return
+            }
+            if (err != 997 && err != 996)
+                MeaningRuntime.Fail("protocol_error")
+            return
+        }
+        n := 0
+        if DllCall("GetOverlappedResultEx", "Ptr", MeaningRuntime.hPipe, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.connectOv), "UIntP", &n, "UInt", 0, "Int") {
             MeaningRuntime.GotConnection()
             return
         }
-        err := DllCall("GetLastError", "UInt")
-        if (err = 535)
+        err2 := DllCall("GetLastError", "UInt")
+        if (err2 = 535) {
             MeaningRuntime.GotConnection()
+            return
+        }
+        if (err2 != 997 && err2 != 996)
+            MeaningRuntime.Fail("protocol_error")
     }
 
     static GotConnection() {
+        MeaningRuntime.FreeOv(MeaningRuntime.connectOv)
+        MeaningRuntime.connectOv := 0
         MeaningRuntime.state := "ready"
     }
 
     static PollWrite() {
         n := 0
         if DllCall("GetOverlappedResultEx", "Ptr", MeaningRuntime.hPipe, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.writeOv), "UIntP", &n, "UInt", 0, "Int") {
+            MeaningRuntime.FreeOv(MeaningRuntime.writeOv)
             MeaningRuntime.writeOv := 0
             MeaningRuntime.wrBuf := 0
             MeaningRuntime.state := "reading"
             MeaningRuntime.StartRead()
         } else {
             err := DllCall("GetLastError", "UInt")
-            if (err != 997)
+            if (err != 997 && err != 996)
                 MeaningRuntime.Fail((err = 109) ? "closed" : "protocol_error")
         }
     }
@@ -248,20 +286,26 @@ try {
     static StartRead() {
         if (MeaningRuntime.state != "reading")
             return
+        MeaningRuntime.FreeOv(MeaningRuntime.readOv)
         MeaningRuntime.readOv := MeaningRuntime.NewOv()
+        MeaningRuntime.readDone := 0
         if !DllCall("ReadFile", "Ptr", MeaningRuntime.hPipe, "Ptr", MeaningRuntime.readBuf.Ptr, "UInt", 65536, "UIntP", &n := 0, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.readOv), "Int") {
             err := DllCall("GetLastError", "UInt")
-            if (err != 997) {
+            if (err != 997 && err != 996) {
                 MeaningRuntime.Fail((err = 109) ? "closed" : "protocol_error")
             }
         }
     }
 
     static PollRead() {
+        if (MeaningRuntime.readDone) {
+            MeaningRuntime.StartRead()
+            return
+        }
         n := 0
         if !DllCall("GetOverlappedResultEx", "Ptr", MeaningRuntime.hPipe, "Ptr", MeaningRuntime.BufPtr(MeaningRuntime.readOv), "UIntP", &n, "UInt", 0, "Int") {
             err := DllCall("GetLastError", "UInt")
-            if (err = 997)
+            if (err = 997 || err = 996)
                 return
             MeaningRuntime.Fail((err = 109 || err = 232 || n = 0) ? "closed" : "protocol_error")
             return
@@ -270,6 +314,7 @@ try {
             MeaningRuntime.Fail("closed")
             return
         }
+        MeaningRuntime.readDone := 1
         srcBuf := MeaningRuntime.readBuf
         dst := MeaningRuntime.accBuf
         off := MeaningRuntime.accLen
@@ -279,15 +324,23 @@ try {
             i += 1
         }
         MeaningRuntime.accLen += i
-        if (MeaningRuntime.accLen < 4)
+        if (i < n) {
+            MeaningRuntime.Fail("protocol_error")
             return
+        }
+        if (MeaningRuntime.accLen < 4) {
+            MeaningRuntime.StartRead()
+            return
+        }
         need := NumGet(dst, 0, "UInt") + 4
         if (need < 12 || need > MeaningProto.MAX_FRAME_BYTES) {
             MeaningRuntime.Fail("protocol_error")
             return
         }
-        if (MeaningRuntime.accLen < need)
+        if (MeaningRuntime.accLen < need) {
+            MeaningRuntime.StartRead()
             return
+        }
         one := Buffer(need, 0)
         j := 0
         while (j < need) {
@@ -302,6 +355,8 @@ try {
         }
         MeaningRuntime.accLen := rest
         MeaningRuntime.HandleFrame(one)
+        if (MeaningRuntime.state = "reading")
+            MeaningRuntime.StartRead()
     }
 
     static HandleFrame(srcBuf) {
@@ -380,6 +435,11 @@ try {
             DllCall("CloseHandle", "Ptr", MeaningRuntime.hPipe, "Int")
             MeaningRuntime.hPipe := 0
         }
+        MeaningRuntime.FreeOv(MeaningRuntime.readOv)
+        MeaningRuntime.FreeOv(MeaningRuntime.writeOv)
+        MeaningRuntime.FreeOv(MeaningRuntime.connectOv)
+        MeaningRuntime.connectOv := 0
+        MeaningRuntime.connectIssued := 0
         MeaningRuntime._Kill(MeaningRuntime.childPid, 0)
         MeaningRuntime.childPid := 0
         if (MeaningRuntime.pSec) {

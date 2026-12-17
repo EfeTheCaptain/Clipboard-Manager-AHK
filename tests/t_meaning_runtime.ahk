@@ -78,8 +78,8 @@ RunBody() {
         Say("SKIP_ENV lines skipped assertions")
         Say("")
         Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
-        Say("ALL_ASSERTIONS_PASS")
-        ExitApp(0)
+        Say("GATE_INCOMPLETE_ENV")
+        ExitApp(3)
     }
 
     ; ---------------------------------------------------- 2. happy start
@@ -189,14 +189,26 @@ RunBody() {
     }
 
     ; ---------------------------------------------------- 6. bounded poll
-    MeaningRuntime.Poll()
-    Sleep 200
-    pollTick := A_TickCount
-    Loop 50
-        MeaningRuntime.Poll()
-    pollMs := A_TickCount - pollTick
-    Say(Format("INFO 50 polls took {}ms", pollMs))
-    CheckTrue("50 polls under 50ms", pollMs < 50)
+    g_done := false
+    g_frame := 0
+    ridP := MeaningRuntime.Request(MeaningProto.OP_HELLO, Buffer(0, 0), OnHello)
+    if (ridP != 0) {
+        pollTick := A_TickCount
+        Loop 50
+            MeaningRuntime.Poll()
+        pollMs := A_TickCount - pollTick
+        Say(Format("INFO 50 polls took {}ms request outstanding", pollMs))
+        CheckTrue("50 polls under 50ms", pollMs < 50)
+        drainTick := A_TickCount
+        while (!g_done && A_TickCount - drainTick < 30000) {
+            MeaningRuntime.Poll()
+            Sleep 10
+        }
+        CheckTrue("poll-cost request drained", g_done)
+    } else {
+        Say("INFO 50 polls skipped: no outstanding request")
+        CheckTrue("50 polls under 50ms", false)
+    }
 
     ; ---------------------------------------------------- 7. clean shutdown
     MeaningRuntime.Shutdown(3000)
