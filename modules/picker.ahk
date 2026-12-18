@@ -158,23 +158,24 @@ class Picker {
         ; for tools that find the window by name; it is simply not drawn.
         ; +E0x08000000 (WS_EX_TOOLWINDOW) keeps a transient picker out of Alt+Tab.
         g := Gui("+Resize +MinSize720x420 -Caption +E0x08000000", "Clipboard History")
-        g.SetFont("s10", "Segoe UI")
+        g.BackColor := "323232"
+        g.SetFont("s10 cD8D8D8", "Segoe UI")
         g.MarginX := 10
         g.MarginY := 8
 
-        Picker.search := g.Add("Edit", "x10 y8 w400 h28", "")
+        Picker.search := g.Add("Edit", "x10 y8 w400 h28 Background323232 cD8D8D8", "")
         Picker.search.OnEvent("Change", ObjBindMethod(Picker, "_OnSearchChanged"))
 
-        Picker.timeCtl := g.Add("ComboBox", "x420 y8 w140", ["Any time", "Today", "Last 7 days", "Last 30 days"])
+        Picker.timeCtl := g.Add("ComboBox", "x420 y8 w140 Background323232 cD8D8D8", ["Any time", "Today", "Last 7 days", "Last 30 days"])
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
         ; Off = exact keyword search (every word must match); on = any-word search
         ; (any word suffices, best matches first). Session-only state, default off.
-        Picker.vagueCtl := g.Add("Checkbox", "x570 y11 w150 h24", "Any-word search")
+        Picker.vagueCtl := g.Add("Checkbox", "x570 y11 w150 h24 cD8D8D8", "Any-word search")
         Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
 
-        Picker.similarCtl := g.Add("Checkbox", "x730 y11 w240 h24", "Typo/suffix-tolerant search")
+        Picker.similarCtl := g.Add("Checkbox", "x730 y11 w240 h24 cD8D8D8", "Typo/suffix-tolerant search")
         Picker.similarCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnSimilarChanged"))
 
         ; The list and the preview belong to the window, not to a tab page.
@@ -182,7 +183,7 @@ class Picker {
         ; reparented into a page: the tabs act as a selector strip, and the same
         ; list stays visible whichever tab is selected. This is also what keeps
         ; memory flat, because switching tabs never builds a second control.
-        Picker.lv := g.Add("ListView", "x10 y80 w620 h420 -Multi", ["Kind", "Item", "Details", "Age"])
+        Picker.lv := g.Add("ListView", "x10 y80 w620 h420 -Multi Background323232 cD8D8D8", ["Kind", "Item", "Details", "Age"])
         Picker.lv.ModifyCol(1, 92)
         Picker.lv.ModifyCol(2, 330)
         Picker.lv.ModifyCol(3, 180)
@@ -197,7 +198,7 @@ class Picker {
         ; reaches the lines that fall below. Wrapping is the control's own layout,
         ; so the text handed to the control is never rewritten - hard line breaks
         ; survive, and the stored and pasted bytes are untouched.
-        Picker.preview := g.Add("Edit", "x640 y80 w310 h420 ReadOnly +Wrap vscroll", "")
+        Picker.preview := g.Add("Edit", "x640 y80 w310 h420 ReadOnly +Wrap vscroll Background323232 cD8D8D8", "")
 
         ; Height is the header strip only. A taller tab control would paint a
         ; page rectangle over the list.
