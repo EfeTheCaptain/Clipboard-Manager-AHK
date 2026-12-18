@@ -192,7 +192,12 @@ class Picker {
 
         ; An Edit control in AHK v2 is always multiline; there is no
         ; "Multiline" option, and passing one is an "Invalid option" error.
-        Picker.preview := g.Add("Edit", "x640 y80 w310 h420 ReadOnly -Wrap vscroll", "")
+        ; +Wrap is what makes a long line readable: the control breaks it at the
+        ; visible width and re-breaks it when the window is resized, and vscroll
+        ; reaches the lines that fall below. Wrapping is the control's own layout,
+        ; so the text handed to the control is never rewritten - hard line breaks
+        ; survive, and the stored and pasted bytes are untouched.
+        Picker.preview := g.Add("Edit", "x640 y80 w310 h420 ReadOnly +Wrap vscroll", "")
 
         ; Height is the header strip only. A taller tab control would paint a
         ; page rectangle over the list.
