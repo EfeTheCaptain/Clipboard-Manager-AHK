@@ -14,6 +14,11 @@ import sys
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 
+_LOCAL_DIR = Path(__file__).resolve().parent
+if str(_LOCAL_DIR) not in sys.path:
+    sys.path.insert(0, str(_LOCAL_DIR))
+from meaning_handlers import build as _build_handlers
+
 MAX_FRAME_BYTES = 67108864
 FRAME_HEADER = 12  # u32 length + u32 request_id + u8 opcode + u8 status + u16 reserved
 BODY_MIN = 8  # request_id + opcode + status + reserved
@@ -362,13 +367,14 @@ _HANDLERS = {
     OP_HELLO: _handle_hello,
     OP_SHUTDOWN: _handle_shutdown,
 }
+_HANDLERS.update(_build_handlers(sys.modules[__name__]))
 
 
 def handle_frame(frame, runtime):
     """Dispatch a decoded frame against the opcode table; return response bytes."""
     handler = _HANDLERS.get(frame.opcode)
     if handler is None:
-        payload = put_str("protocol_error")
+        payload = put_str("protocol_error") + put_str("unknown_opcode")
         return encode_frame(frame.request_id, frame.opcode, payload, ERROR)
     return handler(frame, runtime)
 
