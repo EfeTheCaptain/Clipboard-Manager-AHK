@@ -67,14 +67,14 @@ class Capture {
         Capture.storeFn := fn
     }
 
-    static StoreCapturedText(text) {
+    static StoreCapturedText(text, hasHtml := false, hasSpreadsheet := false) {
         if (text = "")
             return "capture_skipped_empty"
         if !SQLiteTest.db
             return "capture_skipped_no_db"
         try {
             if Capture.storeFn {
-                Capture.storeFn.Call(text)
+                Capture.storeFn.Call(text, hasHtml, hasSpreadsheet)
                 return "capture_stored"
             }
             r := Capture.IntakeText(text)
@@ -320,6 +320,8 @@ class Capture {
         hasText := false
         hasImage := false
         hasHDROP := false
+        hasHtml := false
+        hasSpreadsheet := false
         textContent := ""
         imageData := ""
         imageFmt := 0
@@ -333,6 +335,10 @@ class Capture {
                 hasHDROP := true
             } else if fmt.name ~= "i)PNG" || fmt.id = 17 || fmt.id = 8 {  ; PNG, CF_DIBV5, CF_DIB
                 hasImage := true
+            } else if fmt.name ~= "i)^(HTML Format|text/html)$" {  ; HTML fragment on the clipboard
+                hasHtml := true
+            } else if fmt.name ~= "i)^(Biff[0-9]*|XL Table|MSExcel|Calc[0-9]*)$" {  ; spreadsheet ranges
+                hasSpreadsheet := true
             }
         }
 
@@ -388,7 +394,7 @@ class Capture {
         ; so a failure becomes one log flag instead of a dialog that halts
         ; capture. Only this fixed status token is logged, never the text.
         if (textContent != "")
-            flags.Push(Capture.StoreCapturedText(textContent))
+            flags.Push(Capture.StoreCapturedText(textContent, hasHtml, hasSpreadsheet))
 
         ; A picture is stored only when there was no text (spec §3 rule 1: a
         ; picture with text is the text). Same no-throw rule: a failure is a

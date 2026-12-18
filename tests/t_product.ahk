@@ -235,12 +235,19 @@ Cards.Delete(first.id)
 ; v2: a nested function inside it is not a closure over these names.
 global g_hookSeen := []
 
-HookStore(text) {
+HookStore(text, hasHtml := false, hasSpreadsheet := false) {
     global g_hookSeen
     g_hookSeen.Push(text)
 }
-BoomStore(text) {
+BoomStore(text, hasHtml := false, hasSpreadsheet := false) {
     throw Error("synthetic store failure")
+}
+
+global g_flagSeen := []
+
+FlagStore(text, hasHtml := false, hasSpreadsheet := false) {
+    global g_flagSeen
+    g_flagSeen.Push([hasHtml, hasSpreadsheet])
 }
 
 ; The hook itself: Capture.StoreWith replaces the store, and StoreCapturedText
@@ -250,6 +257,18 @@ Capture.StoreWith(HookStore)
 Check("a set store function is called", Capture.StoreCapturedText("hook 1"), "capture_stored")
 Check("the store function got the text", g_hookSeen.Length, 1)
 Check("the text arrived unchanged", g_hookSeen[1], "hook 1")
+
+; The flags-only table path: HTML and spreadsheet format flags must reach the
+; store hook untouched, and a plain call must keep both off. Synthetic text only.
+Capture.StoreWith(FlagStore)
+Check("a flagged store call is stored", Capture.StoreCapturedText("flag html", true, false), "capture_stored")
+Check("a plain store call is stored", Capture.StoreCapturedText("flag none"), "capture_stored")
+Check("the flag hook saw two calls", g_flagSeen.Length, 2)
+Check("the html flag reached the store", g_flagSeen[1][1], true)
+Check("the spreadsheet flag stayed off without the format", g_flagSeen[1][2], false)
+Check("a plain call keeps the html flag off", g_flagSeen[2][1], false)
+Check("a plain call keeps the spreadsheet flag off", g_flagSeen[2][2], false)
+Capture.StoreWith(HookStore)
 
 ; Empty text is still skipped before the hook, so the hook cannot bypass it.
 Check("empty text never reaches the store", Capture.StoreCapturedText(""), "capture_skipped_empty")

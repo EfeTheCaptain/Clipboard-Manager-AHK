@@ -57,9 +57,9 @@ DeletePayload(ref) {
 ; capture mid-copy). It does not swallow the failure either: the exception goes
 ; back to StoreCapturedText, which turns it into "capture_store_error" so the log
 ; says a copy was lost instead of claiming it was stored.
-CaptureProductText(text) {
+CaptureProductText(text, hasHtml := false, hasSpreadsheet := false) {
     global usingVault
-    r := Product.IntakeText(text, "", "")
+    r := Product.IntakeText(text, "", "", hasHtml, hasSpreadsheet)
     if (usingVault && r.id)
         SecureStore.MarkDirty()
     return r

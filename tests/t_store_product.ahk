@@ -177,6 +177,23 @@ r2 := CaptureProductText("second synthetic row 7788")
 idT2 := r2.id
 CheckTrue("a second synthetic text card is inserted", idT2 > 0)
 
+; Flags-only table labeling through the real wiring: the flags are synthetic, no
+; clipboard is touched, and only the kind label may change - the stored bytes are
+; the synthetic strings themselves.
+r3 := CaptureProductText("synthetic sheet with two rows of cells", false, true)
+CheckTrue("a spreadsheet-flagged synthetic card is inserted", r3.id > 0)
+Check("the spreadsheet flag labels the card a table", r3.kind, "table")
+r4 := CaptureProductText("<table><tr><td>synthetic table fragment one</td></tr></table>", true, false)
+CheckTrue("an html-flagged synthetic card is inserted", r4.id > 0)
+Check("the html flag labels a table fragment a table", r4.kind, "table")
+r5 := CaptureProductText("<table><tr><td>synthetic table fragment two</td></tr></table>")
+Check("without flags a table fragment stays text", r5.kind, "text")
+
+; Remove the three flag-test cards so the pre-existing counts below still
+; describe only the capture fixtures.
+for fid in [r3.id, r4.id, r5.id]
+    Cards.Delete(fid)
+
 ; 4. Picture capture: two canonical PNGs, then the same picture again.
 ; Test-side conversion of the synthetic DIB obtains canonical bytes for comparison;
 ; it never touches the real clipboard.
