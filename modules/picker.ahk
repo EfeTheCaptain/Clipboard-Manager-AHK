@@ -80,6 +80,7 @@ class Picker {
         Picker._Build()
         Picker._Refresh(true)
         Picker.gui.Show("w980 h560")
+        Picker._StartFocusWatch()
         ; Force layout and paint so the measured time really means "visible".
         Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
         DllCall("user32.dll\UpdateWindow", "Ptr", Picker.gui.Hwnd)
@@ -128,6 +129,10 @@ class Picker {
             return false
         if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
             return false
+        ; Stop watching before hiding: a dismissal of this kind must not then be
+        ; mistaken for a click outside, and the watcher would only see a window it
+        ; has already put away.
+        Picker._StopFocusWatch()
         Picker.gui.Hide()
         if Picker.onLock
             Picker.onLock.Call()
@@ -147,7 +152,12 @@ class Picker {
     static _Build() {
         if Picker.gui
             return
-        g := Gui("+Resize +MinSize720x420", "Clipboard History")
+        ; No title bar and no window buttons: the window is put away by clicking
+        ; outside it or by pressing Escape, so a caption close button would only be
+        ; a second way to do what clicking outside already does. The title is kept
+        ; for tools that find the window by name; it is simply not drawn.
+        ; +E0x08000000 (WS_EX_TOOLWINDOW) keeps a transient picker out of Alt+Tab.
+        g := Gui("+Resize +MinSize720x420 -Caption +E0x08000000", "Clipboard History")
         g.SetFont("s10", "Segoe UI")
         g.MarginX := 10
         g.MarginY := 8
@@ -447,6 +457,10 @@ class Picker {
     static _OnPick(*) {
         n := Picker._SelectedRow()
         id := (n && n <= Picker.rows.Length) ? Picker.rows[n] : 0
+        ; The focus watcher must stop before this window disappears, or the act of
+        ; handing focus to the paste target would read as a click outside and run a
+        ; second dismissal behind the callback.
+        Picker._StopFocusWatch()
         Picker.gui.Hide()
         focus := Picker._RestoreFocus()
         if Picker.onPick {
@@ -454,9 +468,79 @@ class Picker {
         }
     }
 
-    static _OnClose(*) {
+    ; Every way of putting the window away ends up here: Escape, the close event,
+    ; the idle lock, and clicking outside. Hiding is the whole operation - this
+    ; process keeps running and the clipboard listener stays registered, so a copy
+    ; made after this is still captured. The focus watcher is stopped first so a
+    ; dismissal can never re-enter itself.
+    ; restoreFocus is true when this application initiated the dismissal and the
+    ; user's next keystroke belongs to the window that had focus before; it is false
+    ; for click-outside, where the user has just chosen a new window and taking the
+    ; focus back would undo that choice.
+    static _Dismiss(restoreFocus := true) {
+        Picker._StopFocusWatch()
         Picker.gui.Hide()
-        Picker._RestoreFocus()
+        if restoreFocus
+            Picker._RestoreFocus()
+    }
+
+    ; A borderless window has no caption to click, so it is put away the way a menu
+    ; is: when something else takes the foreground. Checked on a timer rather than
+    ; by a hook, because a hook would see every keystroke in every application.
+    static _StartFocusWatch() {
+        SetTimer(ObjBindMethod(Picker, "_CheckFocusLost"), 200)
+    }
+
+    static _StopFocusWatch() {
+        SetTimer(ObjBindMethod(Picker, "_CheckFocusLost"), 0)
+    }
+
+    static _CheckFocusLost() {
+        if !Picker.gui
+            return
+        ; A hidden window has nothing to dismiss, and acting anyway could hand
+        ; focus to a stale window long after the pick.
+        if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd) {
+            Picker._StopFocusWatch()
+            return
+        }
+        fg := DllCall("user32.dll\GetForegroundWindow", "Ptr")
+        if (fg = 0)
+            return
+        own := Picker.gui.Hwnd
+        if (fg = own)
+            return
+        ; A control of this window reports a different handle from the window
+        ; itself, so ask which top-level window the focused control belongs to
+        ; before treating it as "somewhere else". This is what keeps typing in the
+        ; search box and clicking the list or the checkboxes from closing the window.
+        ft := DllCall("user32.dll\GetAncestor", "Ptr", fg, "UInt", 2, "Ptr")
+        if (ft = own || ft = 0)
+            return
+        ; This process may raise a modal box of its own (a refusal or a warning).
+        ; Its class is #32770 and its owner is this window, so it is not a click
+        ; outside and must not dismiss anything.
+        if (Picker._ClassOf(fg) = "#32770" && DllCall("user32.dll\GetWindow", "Ptr", fg, "UInt", 4, "Ptr") = own)
+            return
+        Picker._Dismiss(false)
+    }
+
+    ; Reads a window's class name. The buffer is passed as .Ptr, not as the Buffer
+    ; object: a Buffer handed to a "Str" parameter throws at runtime, and this runs
+    ; on a timer while the window is open, so it must not be able to throw. The name
+    ; is used only to recognise this process's own modal boxes, which are not a
+    ; click outside.
+    static _ClassOf(hwnd) {
+        if !hwnd
+            return ""
+        buf := Buffer(512, 0)
+        if !DllCall("user32.dll\GetClassNameW", "Ptr", hwnd, "Ptr", buf.Ptr, "Int", 256)
+            return
+        return StrGet(buf, "UTF-16")
+    }
+
+    static _OnClose(*) {
+        Picker._Dismiss()
     }
 
     static _DeleteSelected() {
@@ -543,7 +627,7 @@ class Picker {
                 if GetKeyState("Ctrl", "P")
                     Picker._TogglePinSelected()
             case 0x1B:   ; VK_ESCAPE
-                Picker.gui.Hide()
+                Picker._Dismiss()
         }
         ; Swallow the keys this window owns while the focus is in the search box,
         ; so Enter cannot also activate a dialog default and Tab cannot move the
