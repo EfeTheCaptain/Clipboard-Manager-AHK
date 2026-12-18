@@ -251,7 +251,10 @@ OnPick(id, focus := 0) {
     target := 0
     if decide.paste
         target := Picker.prevHwnd
-    res := Deliver.Run(payload, Recall.Place, Paste.SendPasteKeys, target,
+    ; A class static must be bound with ObjBindMethod before it is handed to another
+    ; function: taken as a bare value, its call receives the arguments in the wrong
+    ; slots, which either throws or silently drops the first one.
+    res := Deliver.Run(payload, ObjBindMethod(Recall, "Place"), ObjBindMethod(Paste, "SendPasteKeys"), target,
         decide.paste, 0)
     if res.placed {
         Recall.MarkUsed(id)
@@ -356,7 +359,14 @@ AskPin(creating) {
 ; hiding which case happened, and never says a damaged or locked store opened.
 StoreFailureText(opened) {
     reason := IsObject(opened) ? opened.reason : "unknown"
-    detail := (IsObject(opened) && opened.Has("detail")) ? opened.detail : ""
+    detail := ""
+    if IsObject(opened) {
+        if opened is Map {
+            if opened.Has("detail")
+                detail := opened["detail"]
+        } else if opened.HasOwnProp("detail")
+            detail := opened.detail
+    }
     if (reason = "unlock_failed")
         return "The PIN did not open the history, or the encrypted file has been changed."
             . "`n`nNothing was read. The file was left exactly as it was."

@@ -113,6 +113,41 @@ Check("with paste on and no target, the reason is named", r.reason, "refused_no_
 Check("no target is not reported as placed", r.status != "placed", true)
 Check("no target is not confirmed", r.confirmed, false)
 
+; ---- static method bound via ObjBindMethod vs bare taken value --------
+; AHK v2 class statics: taken as a bare value they receive arguments in
+; wrong slots (first argument dropped) and .Call throws "Missing a required
+; parameter." when the arity does not line up. Run must be handed the bound
+; wrapper so the static is invoked as a real method with all arguments.
+class BoundPlace {
+    static Place(p) {
+        global boundReceived
+        boundReceived := p
+        return {placed: true, reason: ""}
+    }
+}
+boundReceived := ""
+sent := 0, placeCalls := 0, verifyCalls := 0
+r := Deliver.Run(payload, ObjBindMethod(BoundPlace, "Place"), Send, 0, false, Verify)
+Check("bound static Place ran with the payload", boundReceived = payload, true)
+Check("bound static Place result is placed", r.placed, true)
+Check("bound static Place path sent nothing", sent, 0)
+Check("bound static Place path did not confirm", r.confirmed, false)
+
+sent := 0
+tried := false
+; Clear the recorder first: the bound run above left a payload in it, and without
+; this the "never ran" check below would pass even if the bare value did run.
+boundReceived := ""
+try {
+    Deliver.Run(payload, BoundPlace.Place, Send, 0, false, Verify)
+    tried := true
+} catch as e {
+    tried := true
+    Check("bare static Place .Call throws missing parameter", InStr(e.Message, "required parameter") > 0, true)
+}
+CheckTrue("bare static Place value throws when called", tried)
+Check("bare static Place never ran", boundReceived = "", true)
+
 Say("")
 Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
 Say(g_fail = 0 ? "ALL_ASSERTIONS_PASS" : "ASSERTIONS_FAILED")
