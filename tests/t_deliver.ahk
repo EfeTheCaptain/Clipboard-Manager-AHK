@@ -134,18 +134,22 @@ Check("bound static Place path sent nothing", sent, 0)
 Check("bound static Place path did not confirm", r.confirmed, false)
 
 sent := 0
-tried := false
+threw := false
+ranInstead := false
 ; Clear the recorder first: the bound run above left a payload in it, and without
 ; this the "never ran" check below would pass even if the bare value did run.
 boundReceived := ""
 try {
     Deliver.Run(payload, BoundPlace.Place, Send, 0, false, Verify)
-    tried := true
+    ranInstead := true
 } catch as e {
-    tried := true
+    threw := true
     Check("bare static Place .Call throws missing parameter", InStr(e.Message, "required parameter") > 0, true)
 }
-CheckTrue("bare static Place value throws when called", tried)
+; One flag per outcome, so name says measured: if future interpreter
+; stops rejecting bare value, fails instead quietly agreeing.
+CheckTrue("bare static Place value throws when called", threw)
+CheckTrue("bare static Place did not run", ranInstead = false)
 Check("bare static Place never ran", boundReceived = "", true)
 
 Say("")
