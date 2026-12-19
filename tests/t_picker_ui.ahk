@@ -211,9 +211,9 @@ w2 := ColWidth(Picker.lv, 2)
 CheckTrue("column 1 positive width", w1 > 0)
 CheckTrue("column 2 positive width", w2 > 0)
 CheckTrue("no column 3 exists", ColWidth(Picker.lv, 3) == 0)
-CheckTrue("column widths fit inside list (no horizontal bar)", w1 + w2 <= lvPos.w)
-listW := lvPos.w - 90
-Check("Item column takes the remaining width", w1, listW)
+sbw := DllCall("user32\GetSystemMetrics", "Int", 2)
+CheckTrue("columns fit with vertical bar reserved (no horizontal bar)", w1 + w2 <= lvPos.w - sbw)
+Check("Item column takes remaining width minus scrollbar reserve", w1, lvPos.w - 90 - sbw)
 Check("Age column keeps its 90 px width", w2, 90)
 lvPos := CtrlPos(Picker.lv)
 pvPos := CtrlPos(Picker.preview)
@@ -262,9 +262,13 @@ CheckTrue("source keeps the 760x440 minimum size", InStr(src, "+MinSize760x440")
 CheckTrue("source sets no third column", !InStr(src, "ModifyCol(3"))
 CheckTrue("source no longer passes Fmt.KindLabel to Add", !InStr(src, "Fmt.KindLabel"))
 CheckTrue("source sets two column widths in _Build",
-    InStr(src, "ModifyCol(1, 570)") > 0 && InStr(src, "ModifyCol(2, 90)") > 0)
-CheckTrue("source sets two column widths in _OnSize",
-    InStr(src, "ModifyCol(1, listW - 90)") > 0)
+    InStr(src, "660 - 90 - sbw") > 0 && InStr(src, "ModifyCol(2, 90)") > 0)
+CheckTrue("source reserves vertical scrollbar width (SM_CXVSCROLL) in _Build",
+    InStr(src, "GetSystemMetrics") > 0 && InStr(src, "660 - 90 - sbw") > 0)
+CheckTrue("source reserves vertical scrollbar width in _OnSize",
+    InStr(src, "ModifyCol(1, listW - 90 - sbw)") > 0)
+CheckTrue("source no longer uses pre-reserve widths 570 / listW - 90",
+    !InStr(src, "ModifyCol(1, 570)") && !InStr(src, "ModifyCol(1, listW - 90)"))
 
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()

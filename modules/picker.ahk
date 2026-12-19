@@ -239,7 +239,10 @@ class Picker {
         Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 40, "Int", 40, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
         Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi -Hdr Background323232 cD8D8D8", ["Item", "Age"])
         Picker.lv.SetImageList(Picker.thumbIL, 0)
-        Picker.lv.ModifyCol(1, 570)
+        ; Reserve vertical scrollbar width (SM_CXVSCROLL) in column budget so
+        ; horizontal bar never appears; _OnSize refits on resize.
+        sbw := DllCall("user32\GetSystemMetrics", "Int", 2)
+        Picker.lv.ModifyCol(1, 660 - 90 - sbw)
         Picker.lv.ModifyCol(2, 90)
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("Click", ObjBindMethod(Picker, "_OnFocus"))
@@ -1003,8 +1006,10 @@ class Picker {
         if (Picker.picCtl)
             Picker.picCtl.Move(10 + listW + 10 + 4, bodyTop + 4, prevW - 8, bodyH - 8)
         Picker.status.Move(10, ch - 30, cw - 20, 26)
-        ; Column widths never exceed the list width, so no horizontal bar.
-        Picker.lv.ModifyCol(1, listW - 90)
+        ; Reserve the vertical scrollbar width (SM_CXVSCROLL) so the columns never
+        ; exceed the content width when the vertical bar is shown -> no horizontal bar.
+        sbw := DllCall("user32\GetSystemMetrics", "Int", 2)
+        Picker.lv.ModifyCol(1, listW - 90 - sbw)
         Picker.lv.ModifyCol(2, 90)
         ; Cached previews are sized for the old pane; refit for the new one.
         if (Picker.previewCache) {
