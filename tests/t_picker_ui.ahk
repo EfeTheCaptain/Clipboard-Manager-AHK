@@ -259,8 +259,8 @@ Picker.SelectTab(1)
 ; ------------------------------------------------------ 7. static source checks
 srcPath := A_ScriptDir . "\..\modules\picker.ahk"
 src := FileRead(srcPath)
-CheckTrue("source keeps the s11 Segoe UI font",
-    InStr(src, "g.SetFont(`"s11 cD8D8D8`", `"Segoe UI`")") > 0)
+CheckTrue("source keeps the s13 Segoe UI font",
+    InStr(src, "g.SetFont(`"s13 cD8D8D8`", `"Segoe UI`")") > 0)
 CheckTrue("source keeps the 40x40 ImageList",
     InStr(src, "ImageList_Create") > 0 && InStr(src, "`"Int`", 40, `"Int`", 40") > 0)
 CheckTrue("source keeps the 760x440 minimum size", InStr(src, "+MinSize760x440") > 0)

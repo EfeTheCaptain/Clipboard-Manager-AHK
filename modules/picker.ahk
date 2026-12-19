@@ -200,7 +200,7 @@ class Picker {
         )
         g := Gui("+Resize +MinSize760x440 -Caption +E0x08000000", "Clipboard History")
         g.BackColor := "2E2E2E"
-        g.SetFont("s11 cD8D8D8", "Segoe UI")
+        g.SetFont("s13 cD8D8D8", "Segoe UI")
         g.MarginX := 10
         g.MarginY := 8
 
@@ -229,11 +229,12 @@ class Picker {
         ; slotOwner tracks which card owns a slot so a replaced slot forgets it.
         Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 40, "Int", 40, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
         Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi Background323232 cD8D8D8", ["Kind", "Item", "Age"])
-        Picker.lv.SetImageList(Picker.thumbIL, 1)
+        Picker.lv.SetImageList(Picker.thumbIL, 0)
         Picker.lv.ModifyCol(1, 100)
         Picker.lv.ModifyCol(2, 440)
         Picker.lv.ModifyCol(3, 90)
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
+        Picker.lv.OnEvent("Click", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
         Picker.thumbCache := ThumbCache()
         Picker.previewCache := ThumbPreviewCache()
@@ -440,7 +441,7 @@ class Picker {
         for _, row in page {
             iconOpt := ""
             if (row.Has("kind") && row["kind"] = "image") {
-                iconOpt := "Icon1"
+                iconOpt := ""
                 if Picker.imageLoader {
                     slot := 1
                     try {
@@ -471,7 +472,8 @@ class Picker {
                     } catch as e {
                         slot := 1
                     }
-                    iconOpt := "Icon" slot
+                    if (slot > 1)
+                        iconOpt := "Icon" slot
                 }
             }
             Picker.lv.Add(iconOpt, Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Ago(row["timestamp"], now))
