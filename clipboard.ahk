@@ -315,6 +315,7 @@ ShowWindow(*) {
     ; The window deletes a card's payload, but only the product knows that a vault
     ; picture's bytes are a sealed record rather than a file.
     Picker.deletePayload := DeletePayload
+    Picker.AttachImageLoader(Store_LoadPicture)
     Picker.Open(OnPick, OnDelete, lockMinutes, OnIdleLock)
 }
 

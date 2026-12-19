@@ -27,11 +27,23 @@
 #Include %A_LineFile%\..\cards.ahk
 #Include %A_LineFile%\..\format.ahk
 #Include %A_LineFile%\..\settings.ahk
+#Include %A_LineFile%\..\thumbs.ahk
 
 class Picker {
     static gui := 0
     static lv := 0
-    static tabCtl := 0
+    static theme := 0
+    static imageLoader := 0
+    static picCtl := 0
+    static picFrame := 0
+    static thumbIL := 0
+    static tabLabels := []
+    static tabIdx := 1
+    static thumbCache := 0
+    static previewCache := 0
+    static cachedPreviewId := 0
+    static thumbSlot := 2
+    static slotOwner := 0
     static search := 0
     static timeCtl := 0
     static vagueCtl := 0
@@ -79,7 +91,7 @@ class Picker {
         t0 := QPC.Now()
         Picker._Build()
         Picker._Refresh(true)
-        Picker.gui.Show("w980 h560")
+        Picker.gui.Show("w1060 h620")
         Picker._StartFocusWatch()
         ; Force layout and paint so the measured time really means "visible".
         Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
@@ -139,9 +151,32 @@ class Picker {
         return true
     }
 
+    ; The product attaches a loader so image rows can show a thumbnail and a
+    ; preview; tests leave it 0 and get the placeholder icon plus fallback text.
+    static AttachImageLoader(fn) {
+        Picker.imageLoader := fn
+    }
+
     static Close() {
         SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 0)
         if Picker.gui {
+            if (Picker.thumbIL) {
+                DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.thumbIL)
+                Picker.thumbIL := 0
+            }
+            if (Picker.thumbCache)
+                Picker.thumbCache.Clear()
+            if (Picker.previewCache)
+                Picker.previewCache.Clear()
+            Picker.thumbCache := 0
+            Picker.previewCache := 0
+            Picker.slotOwner := 0
+            Picker.tabLabels := []
+            Picker.picCtl := 0
+            Picker.picFrame := 0
+            Picker.cachedPreviewId := 0
+            Picker.thumbSlot := 2
+            Picker.tabIdx := 1
             Picker.gui.Destroy()
             Picker.gui := 0
             Picker.lv := 0
@@ -157,25 +192,31 @@ class Picker {
         ; a second way to do what clicking outside already does. The title is kept
         ; for tools that find the window by name; it is simply not drawn.
         ; +E0x08000000 (WS_EX_TOOLWINDOW) keeps a transient picker out of Alt+Tab.
-        g := Gui("+Resize +MinSize720x420 -Caption +E0x08000000", "Clipboard History")
-        g.BackColor := "323232"
-        g.SetFont("s10 cD8D8D8", "Segoe UI")
+        Picker.theme := Map(
+            "window", "2E2E2E",
+            "control", "323232",
+            "text", "D8D8D8",
+            "accent", "465A7E"
+        )
+        g := Gui("+Resize +MinSize760x440 -Caption +E0x08000000", "Clipboard History")
+        g.BackColor := "2E2E2E"
+        g.SetFont("s11 cD8D8D8", "Segoe UI")
         g.MarginX := 10
         g.MarginY := 8
 
-        Picker.search := g.Add("Edit", "x10 y8 w400 h28 Background323232 cD8D8D8", "")
+        Picker.search := g.Add("Edit", "x10 y8 w430 h30 Background323232 cD8D8D8", "")
         Picker.search.OnEvent("Change", ObjBindMethod(Picker, "_OnSearchChanged"))
 
-        Picker.timeCtl := g.Add("ComboBox", "x420 y8 w140 Background323232 cD8D8D8", ["Any time", "Today", "Last 7 days", "Last 30 days"])
+        Picker.timeCtl := g.Add("ComboBox", "x450 y8 w140 Background323232 cD8D8D8", ["Any time", "Today", "Last 7 days", "Last 30 days"])
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
         ; Off = exact keyword search (every word must match); on = any-word search
         ; (any word suffices, best matches first). Session-only state, default off.
-        Picker.vagueCtl := g.Add("Checkbox", "x570 y11 w150 h24 cD8D8D8", "Any-word search")
+        Picker.vagueCtl := g.Add("Checkbox", "x600 y12 w160 h26 cD8D8D8", "Any-word search")
         Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
 
-        Picker.similarCtl := g.Add("Checkbox", "x730 y11 w240 h24 cD8D8D8", "Typo/suffix-tolerant search")
+        Picker.similarCtl := g.Add("Checkbox", "x770 y12 w250 h26 cD8D8D8", "Typo/suffix-tolerant search")
         Picker.similarCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnSimilarChanged"))
 
         ; The list and the preview belong to the window, not to a tab page.
@@ -183,13 +224,37 @@ class Picker {
         ; reparented into a page: the tabs act as a selector strip, and the same
         ; list stays visible whichever tab is selected. This is also what keeps
         ; memory flat, because switching tabs never builds a second control.
-        Picker.lv := g.Add("ListView", "x10 y80 w620 h420 -Multi Background323232 cD8D8D8", ["Kind", "Item", "Details", "Age"])
-        Picker.lv.ModifyCol(1, 92)
-        Picker.lv.ModifyCol(2, 330)
-        Picker.lv.ModifyCol(3, 180)
-        Picker.lv.ModifyCol(4, 90)
+        ; Image thumbnails: one 40x40 ImageList shared by every row. Slot 1 is
+        ; a theme-colored placeholder; slots 2..65 hold up to 64 thumbnails, and
+        ; slotOwner tracks which card owns a slot so a replaced slot forgets it.
+        Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 40, "Int", 40, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
+        Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi Background323232 cD8D8D8", ["Kind", "Item", "Age"])
+        Picker.lv.SetImageList(Picker.thumbIL, 1)
+        Picker.lv.ModifyCol(1, 100)
+        Picker.lv.ModifyCol(2, 440)
+        Picker.lv.ModifyCol(3, 90)
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
+        Picker.thumbCache := ThumbCache()
+        Picker.previewCache := ThumbPreviewCache()
+        Picker.slotOwner := Map()
+        hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+        hdcMem := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+        phBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", 40, "Int", 40, "Ptr")
+        oldBmp := DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", phBmp, "Ptr")
+        br := DllCall("gdi32\CreateSolidBrush", "UInt", 0x323232, "Ptr")
+        rc := Buffer(16, 0)
+        NumPut("Int", 0, rc, 0)
+        NumPut("Int", 0, rc, 4)
+        NumPut("Int", 40, rc, 8)
+        NumPut("Int", 40, rc, 12)
+        DllCall("user32\FillRect", "Ptr", hdcMem, "Ptr", rc.Ptr, "Ptr", br)
+        DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", oldBmp, "Ptr")
+        DllCall("gdi32\DeleteObject", "Ptr", br)
+        DllCall("gdi32\DeleteDC", "Ptr", hdcMem)
+        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
+        DllCall("comctl32\ImageList_Add", "Ptr", Picker.thumbIL, "Ptr", phBmp, "Ptr", 0)
+        DllCall("gdi32\DeleteObject", "Ptr", phBmp)
 
         ; An Edit control in AHK v2 is always multiline; there is no
         ; "Multiline" option, and passing one is an "Invalid option" error.
@@ -198,15 +263,25 @@ class Picker {
         ; reaches the lines that fall below. Wrapping is the control's own layout,
         ; so the text handed to the control is never rewritten - hard line breaks
         ; survive, and the stored and pasted bytes are untouched.
-        Picker.preview := g.Add("Edit", "x640 y80 w310 h420 ReadOnly +Wrap vscroll Background323232 cD8D8D8", "")
+        Picker.preview := g.Add("Edit", "x680 y80 w370 h420 ReadOnly +Wrap vscroll Background323232 cD8D8D8", "")
+        ; The image preview is a Picture control created lazily on the first
+        ; image selection (in _OnFocus); it shares this pane with the Edit above.
 
-        ; Height is the header strip only. A taller tab control would paint a
-        ; page rectangle over the list.
-        Picker.tabCtl := g.Add("Tab3", "x10 y46 w960 h26", Picker.tabs)
-        Picker.tabCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnTabChanged"))
+        ; Tab strip: a row of clickable Text labels instead of Tab3, so the
+        ; strip follows the dark theme without owner-draw. The selected label
+        ; gets the accent background; counts ride in the label text.
+        Picker.tabLabels := []
+        lx := 10
+        Loop Picker.tabs.Length {
+            bg := (A_Index = 1) ? "465A7E" : "2E2E2E"
+            lbl := g.Add("Text", "x" lx " y46 w128 h30 Center +0x200 Background" bg " cD8D8D8", Picker.tabs[A_Index])
+            lbl.OnEvent("Click", ObjBindMethod(Picker, "_OnLabelTabClick", A_Index))
+            Picker.tabLabels.Push(lbl)
+            lx += 130
+        }
+        Picker.tabIdx := 1
 
-        Picker.status := g.Add("StatusBar", "", "")
-        Picker.status.SetText("")
+        Picker.status := g.Add("Text", "x10 y596 w1040 h26 cD8D8D8 Background2E2E2E", "")
 
         g.OnEvent("Close", ObjBindMethod(Picker, "_OnClose"))
         g.OnEvent("Escape", ObjBindMethod(Picker, "_OnClose"))
@@ -222,50 +297,34 @@ class Picker {
     }
 
     ; ---------------------------------------------------------------- filters
-    ; Switching tabs programmatically needs two messages: TCM_SETCURSEL moves the
-    ; strip, and a TCN_SELCHANGE notification makes the dialog manager repaint.
-    ; Sending only the first leaves the strip on the new tab while the window
-    ; still behaves as if the old one were selected, which is a trap the probe
-    ; in this project hit.
-    ;
-    ; The state change and the refresh are done HERE, not by waiting for the
-    ; Change event: the event is delivered by the control, and relying on it made
-    ; the window apply the previous tab's filter (one switch behind) and, when
-    ; both paths ran, query the same page twice.
+    ; SelectTab drives everything itself: a label click and the keyboard path
+    ; both end here, and the state change and the refresh happen in one place,
+    ; so there is no control event to race or arrive one switch late.
     static SelectTab(idx) {
         idx := Max(1, Min(idx, Picker.tabs.Length))
-        h := Picker.tabCtl.Hwnd
-        Picker.switching := true
-        try {
-            SendMessage(0x130C, idx - 1, 0, , "ahk_id " h)     ; TCM_SETCURSEL
-            nm := Buffer(24, 0)
-            NumPut("Ptr", h, nm, 0)                            ; NMHDR.hwndFrom
-            NumPut("UPtr", 0, nm, 8)                           ; NMHDR.idFrom
-            NumPut("Int", -551, nm, 16)                        ; TCN_SELCHANGE
-            SendMessage(0x004E, h, nm.Ptr, , "ahk_id " Picker.gui.Hwnd)  ; WM_NOTIFY
-        } finally {
-            Picker.switching := false
-        }
+        Picker.tabIdx := idx
         Picker.kind := Picker.tabKinds[idx]
+        Picker._RestyleTabs()
         Picker._Refresh(true)
         return idx
     }
 
-    ; Only a tab change that did not come from SelectTab (that is, a real click
-    ; or a keystroke on the control itself) needs to apply the filter here.
-    static _OnTabChanged(*) {
-        if (Picker.switching)
-            return
-        Picker.kind := Picker.tabKinds[Picker._CurrentTabIndex()]
-        Picker._Refresh(true)
+    ; A label click is the only tab change SelectTab does not originate itself.
+    static _OnLabelTabClick(idx, *) {
+        Picker.SelectTab(idx)
     }
 
     static _CurrentTabIndex() {
-        ; TCM_GETCURSEL (0x130B) on the SysTabControl32 gives the live selection.
-        sel := SendMessage(0x130B, 0, 0, , "ahk_id " Picker.tabCtl.Hwnd)
-        if (sel < 0)
-            sel := 0
-        return Min(sel + 1, Picker.tabs.Length)
+        return Picker.tabIdx
+    }
+
+    static _RestyleTabs() {
+        if !Picker.tabLabels.Length
+            return
+        Loop Picker.tabLabels.Length {
+            bg := (A_Index = Picker.tabIdx) ? Picker.theme["accent"] : Picker.theme["window"]
+            Picker.tabLabels[A_Index].Opt("Background" bg)
+        }
     }
 
     static _OnFilterChanged(*) {
@@ -379,7 +438,43 @@ class Picker {
                 : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
         now := SQLiteTest._WallClockUs()
         for _, row in page {
-            Picker.lv.Add("", Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Detail(row), Fmt.Ago(row["timestamp"], now))
+            iconOpt := ""
+            if (row.Has("kind") && row["kind"] = "image") {
+                iconOpt := "Icon1"
+                if Picker.imageLoader {
+                    slot := 1
+                    try {
+                        c := Picker.thumbCache.Get(row["id"])
+                        if (c)
+                            slot := c.slot
+                        else if (row.Has("image_path")) {
+                            lp := Picker.imageLoader.Call(row["image_path"])
+                            if (IsObject(lp) && lp.ok) {
+                                lb := Thumb.Letterbox(lp.png, lp.len, 40, 0x323232)
+                                if (lb.ok) {
+                                    slot := Picker.thumbSlot
+                                    if (Picker.slotOwner.Has(slot)) {
+                                        oldId := Picker.slotOwner[slot]
+                                        if (oldId != row["id"])
+                                            Picker.thumbCache.Forget(oldId)
+                                    }
+                                    Picker.slotOwner[slot] := row["id"]
+                                    DllCall("comctl32\ImageList_Replace", "Ptr", Picker.thumbIL, "Int", slot - 1, "Ptr", lb.hbm, "Ptr", 0)
+                                    DllCall("gdi32\DeleteObject", "Ptr", lb.hbm)
+                                    Picker.thumbCache.Put(row["id"], slot, 0)
+                                    Picker.thumbSlot += 1
+                                    if (Picker.thumbSlot > 65)
+                                        Picker.thumbSlot := 2
+                                }
+                            }
+                        }
+                    } catch as e {
+                        slot := 1
+                    }
+                    iconOpt := "Icon" slot
+                }
+            }
+            Picker.lv.Add(iconOpt, Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Ago(row["timestamp"], now))
             Picker.rows.Push(row["id"])
         }
         Picker.loaded += page.Length
@@ -394,7 +489,7 @@ class Picker {
         filtered := (Trim(Picker.search.Value) != "")
             || (Picker.kind != "all")
             || (Picker.sinceUs > 0)
-        Picker.status.SetText(Picker.StatusText(Picker.loaded, Picker.total, filtered))
+        Picker.status.Value := Picker.StatusText(Picker.loaded, Picker.total, filtered)
     }
 
     ; The one line under the list. A pure function so the wording can be checked
@@ -414,20 +509,15 @@ class Picker {
     ; TCITEMW on x64: mask(0) dwState(4) dwStateMask(8) pad(12) pszText(16)
     ;                 cchTextMax(24) iImage(28) pad lParam(32..39)
     static _SetTabTitles(counts) {
-        if !Picker.tabCtl
+        if !Picker.tabLabels.Length
             return
-        h := Picker.tabCtl.Hwnd
         Loop Picker.tabs.Length {
-            idx := A_Index - 1
             k := Picker.tabKinds[A_Index]
             n := (k = "all") ? counts.total : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
             text := Picker.tabs[A_Index] . " (" . n . ")"
-            item := Buffer(48, 0)
-            NumPut("UInt", 0x0001, item, 0)          ; TCIF_TEXT
-            NumPut("Ptr", StrPtr(text), item, 16)
-            NumPut("Int", StrLen(text), item, 24)
-            SendMessage(0x133D, idx, item.Ptr, , "ahk_id " h)   ; TCM_SETITEMW
+            Picker.tabLabels[A_Index].Value := text
         }
+        Picker._RestyleTabs()
     }
 
     ; --------------------------------------------------------------- previews
@@ -438,9 +528,74 @@ class Picker {
         return n
     }
 
+    ; Decodes the loader's PNG bytes and composes a pane-sized letterbox
+    ; HBITMAP: theme background, image scaled to fit with its aspect kept.
+    ; Never throws; every GDI+/GDI handle is freed on every path. The returned
+    ; HBITMAP is owned by the caller.
+    static _ComposePreview(lp, pw, ph) {
+        hbmSrc := 0, cellBmp := 0, memSrc := 0, memDst := 0, brush := 0, ok := false
+        pBitmap := 0
+        try {
+            if !IsObject(lp) || !lp.ok
+                return {ok: false, hbm: 0, reason: "loader failed"}
+            if (pw <= 0 || ph <= 0)
+                return {ok: false, hbm: 0, reason: "zero-size"}
+            im := ImagePutBuffer({ptr: lp.png.Ptr, size: lp.len})
+            if !IsObject(im) || !im.pBitmap
+                return {ok: false, hbm: 0, reason: "decode failed"}
+            pBitmap := im.pBitmap
+            DllCall("gdiplus\GdipGetImageWidth", "Ptr", pBitmap, "UInt*", &iw := 0)
+            DllCall("gdiplus\GdipGetImageHeight", "Ptr", pBitmap, "UInt*", &ih := 0)
+            fit := Thumb.Fit(pw - 16, ph - 16, iw, ih)
+            if !fit.ok
+                return {ok: false, hbm: 0, reason: fit.reason}
+            ox := (pw - fit.w) // 2
+            oy := (ph - fit.h) // 2
+            if DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "Ptr", pBitmap, "Ptr*", &hbmSrc := 0, "UInt", 0xFF323232) || !hbmSrc
+                return {ok: false, hbm: 0, reason: "bitmap convert failed"}
+            hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+            memSrc := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+            memDst := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+            cellBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", pw, "Int", ph, "Ptr")
+            cellBmp &= 0xFFFFFFFF  ; GDI handles are 32-bit; AHK signs a high-bit handle negative.
+            brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x323232, "Ptr")
+            oldSrc := DllCall("gdi32\SelectObject", "Ptr", memSrc, "Ptr", hbmSrc, "Ptr")
+            oldDst := DllCall("gdi32\SelectObject", "Ptr", memDst, "Ptr", cellBmp, "Ptr")
+            rc := Buffer(16, 0)
+            NumPut("Int", 0, rc, 0)
+            NumPut("Int", 0, rc, 4)
+            NumPut("Int", pw, rc, 8)
+            NumPut("Int", ph, rc, 12)
+            DllCall("user32\FillRect", "Ptr", memDst, "Ptr", rc.Ptr, "Ptr", brush)
+            if DllCall("gdi32\StretchBlt", "Ptr", memDst, "Int", ox, "Int", oy, "Int", fit.w, "Int", fit.h, "Ptr", memSrc, "Int", 0, "Int", 0, "Int", iw, "Int", ih, "UInt", 0x00CC0020) {
+                DllCall("gdi32\SelectObject", "Ptr", memSrc, "Ptr", oldSrc)
+                DllCall("gdi32\SelectObject", "Ptr", memDst, "Ptr", oldDst)
+                ok := true
+            }
+            DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
+        } catch as e {
+            return {ok: false, hbm: 0, reason: "decode error"}
+        } finally {
+            if (brush)
+                DllCall("gdi32\DeleteObject", "Ptr", brush)
+            if (memSrc)
+                DllCall("gdi32\DeleteDC", "Ptr", memSrc)
+            if (memDst)
+                DllCall("gdi32\DeleteDC", "Ptr", memDst)
+            if (pBitmap)
+                DllCall("gdiplus\GdipDisposeImage", "Ptr", pBitmap)
+            if (hbmSrc)
+                DllCall("gdi32\DeleteObject", "Ptr", hbmSrc)
+            if (!ok && cellBmp)
+                DllCall("gdi32\DeleteObject", "Ptr", cellBmp)
+        }
+        return ok ? {ok: true, hbm: cellBmp, reason: ""} : {ok: false, hbm: 0, reason: "compose failed"}
+    }
+
     static _OnFocus(*) {
         n := Picker._SelectedRow()
         if !n {
+            Picker._HidePicture()
             Picker.preview.Value := ""
             return
         }
@@ -449,10 +604,66 @@ class Picker {
         id := Picker.rows[n]
         full := Cards.Full(id)
         if !IsObject(full) {
+            Picker._HidePicture()
             Picker.preview.Value := "(item vanished)"
             return
         }
+        if (full.Has("kind") && full["kind"] = "image" && full["image_path"] != ""
+            && Picker.imageLoader) {
+            Picker._ShowImagePreview(id, full)
+            return
+        }
+        ; Text rows and image notes without a path keep the wrapped Edit.
+        Picker._HidePicture()
         Picker.preview.Value := Fmt.Preview(full, full["text_content"], 30)
+    }
+
+    ; The image preview shares the text pane. One update point: called only
+    ; from _OnFocus, so the picture and the selection can never disagree. Any
+    ; failure hands the pane straight back to the Edit with the reason; the
+    ; UI thread never throws from an image problem.
+    static _ShowImagePreview(id, full) {
+        Picker.preview.GetPos(&px, &py, &pw, &ph)
+        pane := {x: px, y: py, w: pw, h: ph}
+        if (pane.w < 48 || pane.h < 48) {
+            Picker._HidePicture()
+            Picker.preview.Value := "[Image preview unavailable: pane too small]"
+            return
+        }
+        hbm := Picker.previewCache.Get(id)
+        if (!hbm) {
+            lp := Picker.imageLoader.Call(full["image_path"])
+            r := Picker._ComposePreview(lp, pane.w - 8, pane.h - 8)
+            if (!r.ok) {
+                Picker._HidePicture()
+                Picker.preview.Value := "[Image preview unavailable: " r.reason "]"
+                return
+            }
+            hbm := r.hbm
+            Picker.previewCache.Put(id, hbm)
+        }
+        if (!Picker.picCtl) {
+            Picker.picFrame := Picker.gui.Add("Text",
+                "x" pane.x " y" pane.y " w" pane.w " h" pane.h " Hidden Background465A7E", "")
+            Picker.picCtl := Picker.gui.Add("Picture",
+                "x" (pane.x + 4) " y" (pane.y + 4) " w" (pane.w - 8) " h" (pane.h - 8) " Hidden Background323232", "")
+        }
+        Picker.preview.Visible := false
+        Picker.picFrame.Move(pane.x, pane.y, pane.w, pane.h)
+        Picker.picFrame.Visible := true
+        Picker.picCtl.Move((pane.x + 4), (pane.y + 4), (pane.w - 8), (pane.h - 8))
+        Picker.picCtl.Value := "HBITMAP:*" hbm
+        Picker.picCtl.Visible := true
+        Picker.cachedPreviewId := id
+    }
+
+    ; Hands the pane back from the Picture to the wrapped text Edit.
+    static _HidePicture() {
+        if (Picker.picCtl) {
+            Picker.picCtl.Visible := false
+            Picker.picFrame.Visible := false
+        }
+        Picker.preview.Visible := true
     }
 
     ; -------------------------------------------------------------- interaction
@@ -732,15 +943,47 @@ class Picker {
         if (minMax = -1)
             return
         Picker.gui.GetClientPos(, , &cw, &ch)
+        ; Top row: the search box takes whatever is left after the fixed-width
+        ; combo and checkboxes, so the row still fits at the 760x440 minimum.
+        comboW := 140, vagueW := 160, simW := 250, gap := 10
+        freeW := cw - 20 - comboW - vagueW - simW - 3 * gap
+        searchW := freeW > 150 ? freeW : 150
+        Picker.search.Move(10, 8, searchW, 30)
+        Picker.timeCtl.Move(10 + searchW + gap, 8, comboW, 30)
+        Picker.vagueCtl.Move(10 + searchW + gap + comboW + gap, 12, vagueW, 26)
+        Picker.similarCtl.Move(10 + searchW + gap + comboW + gap + vagueW + gap, 12, simW, 26)
+        ; Tab strip spans the width; the labels share it evenly.
+        lblW := Floor((cw - 20) / Picker.tabLabels.Length)
+        if (lblW < 60)
+            lblW := 60
+        lx := 10
+        Loop Picker.tabLabels.Length {
+            Picker.tabLabels[A_Index].Move(lx, 46, lblW, 30)
+            lx += lblW + 2
+        }
         bodyTop := 80
-        bodyH := ch - bodyTop - 30
+        bodyH := ch - bodyTop - 34
         if (bodyH < 120)
             bodyH := 120
         listW := Round((cw - 40) * 0.65)
         prevW := cw - 40 - listW - 10
-        Picker.tabCtl.Move(10, 46, cw - 20, 26)
         Picker.lv.Move(10, bodyTop, listW, bodyH)
         Picker.preview.Move(10 + listW + 10, bodyTop, prevW, bodyH)
+        if (Picker.picFrame)
+            Picker.picFrame.Move(10 + listW + 10, bodyTop, prevW, bodyH)
+        if (Picker.picCtl)
+            Picker.picCtl.Move(10 + listW + 10 + 4, bodyTop + 4, prevW - 8, bodyH - 8)
+        Picker.status.Move(10, ch - 30, cw - 20, 26)
+        ; Column widths never exceed the list width, so no horizontal bar.
+        Picker.lv.ModifyCol(1, 100)
+        Picker.lv.ModifyCol(3, 90)
+        Picker.lv.ModifyCol(2, listW - 100 - 90 - 12)
+        ; Cached previews are sized for the old pane; refit for the new one.
+        if (Picker.previewCache) {
+            Picker.previewCache.Clear()
+            Picker.cachedPreviewId := 0
+            Picker._OnFocus()
+        }
     }
 }
 

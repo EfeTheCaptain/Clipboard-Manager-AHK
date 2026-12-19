@@ -1,0 +1,285 @@
+#Requires AutoHotkey v2.0
+#SingleInstance Off
+#NoTrayIcon
+; tests/t_picker_ui.ahk
+; Synthetic, headless UI test for the picker redesign in modules/picker.ahk.
+; Drives a hidden Picker._Build() GUI against a disposable database; never calls
+; Picker.Open and never calls gui.Show, so no window is shown and no focus is
+; taken. Creates tests\t_picker_ui.db and tests\t_picker_ui_results.txt.
+;
+; Layout is exercised by calling Picker._OnSize(gui, 0, w, h) directly, which
+; is the same handler the Size event would call.
+;
+; ListView header text is read with GetText(0, col); column widths are read
+; with LVM_GETCOLUMNWIDTH, as the AutoHotkey docs show for that purpose.
+;
+#Include %A_ScriptDir%\..\modules\utils.ahk
+#Include %A_ScriptDir%\..\modules\cards.ahk
+#Include %A_ScriptDir%\..\modules\format.ahk
+#Include %A_ScriptDir%\..\modules\product.ahk
+#Include %A_ScriptDir%\..\modules\picker.ahk
+
+g_out := A_ScriptDir . "\t_picker_ui_results.txt"
+g_db  := A_ScriptDir . "\t_picker_ui.db"
+if FileExist(g_out)
+    FileDelete(g_out)
+
+OnError(TestError)
+TestError(e, mode) {
+    global g_db, g_out
+    msg := (IsObject(e) && e.HasProp("Message")) ? e.Message : String(e)
+    line := (IsObject(e) && e.HasProp("Line")) ? e.Line : 0
+    FileAppend("ONERROR " msg " @" line "`n", g_out, "UTF-8")
+    ; A crashed run must not leave a locked database or a wall of GDI objects
+    ; behind for the next lane to trip over.
+    try Picker.Close()
+    try SQLiteTest.Close()
+    for f in [g_db, g_db "-wal", g_db "-shm"] {
+        try if FileExist(f)
+            FileDelete(f)
+    }
+    ExitApp(9)
+}
+
+for f in [g_db, g_db "-wal", g_db "-shm"]
+    if FileExist(f)
+        FileDelete(f)
+
+g_pass := 0
+g_fail := 0
+Say(s) {
+    FileAppend(s . "`n", g_out, "UTF-8")
+}
+Check(name, got, want) {
+    global g_pass, g_fail
+    if (got = want) {
+        g_pass += 1
+        Say("PASS: " name)
+    } else {
+        g_fail += 1
+        Say(Format("FAIL: {} got=[{}] want=[{}]", name, got, want))
+    }
+}
+CheckTrue(name, cond) {
+    global g_pass, g_fail
+    if (cond) {
+        g_pass += 1
+        Say("PASS: " name)
+    } else {
+        g_fail += 1
+        Say("FAIL: " name)
+    }
+}
+; Row whose second column (Item) equals $text, 0 when there is none.
+FindRowText(lv, text) {
+    Loop lv.GetCount() {
+        if (lv.GetText(A_Index, 2) = text)
+            return A_Index
+    }
+    return 0
+}
+ColWidth(lv, col) {
+    return SendMessage(0x101D, col - 1, 0, lv)   ; LVM_GETCOLUMNWIDTH
+}
+Inside(pos, cw, ch) {
+    return pos.x >= 0 && pos.y >= 0
+        && (pos.x + pos.w) <= cw + 1
+        && (pos.y + pos.h) <= ch + 1
+}
+
+; ------------------------------------------------------------- synthetic data
+SQLiteTest.Init(g_db)
+Cards.EnsureSchema()
+
+txtA := Product.IntakeText("alpha preview first card", "notepad.exe", "A title")
+txtB := Product.IntakeText("Details of the meeting are in the report", "notepad.exe", "B title")
+txtC := Product.IntakeText("beta preview second card", "notepad.exe", "C title")
+lnk  := Product.IntakeText("https://example.com/synthetic", "browser.exe", "L title")
+img  := Cards.AddImage("fp-picker-ui-1", 10, 10, 100, "", "mspaint.exe", "Paint")
+Check("synthetic details row is text", txtB.kind, "text")
+Check("synthetic link stored", lnk.kind, "link")
+
+; ------------------------------------------------------------------ build it
+Picker._Build()
+CheckTrue("hidden gui exists", Picker.gui != 0 && Picker.gui.Hwnd != 0)
+CheckTrue("gui is not visible", !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd))
+Picker._Refresh(true)
+
+; ------------------------------------------------------------ 1. theme palette
+Check("theme key count", Picker.theme.Count, 4)
+Check("theme window colour", Picker.theme["window"], "2E2E2E")
+Check("theme control colour", Picker.theme["control"], "323232")
+Check("theme text colour", Picker.theme["text"], "D8D8D8")
+Check("theme accent colour", Picker.theme["accent"], "465A7E")
+
+; ------------------------------------------------- 2. three columns, no Details
+Check("list has exactly three columns", Picker.lv.GetCount("Col"), 3)
+Check("column 1 header", Picker.lv.GetText(0, 1), "Kind")
+Check("column 2 header", Picker.lv.GetText(0, 2), "Item")
+Check("column 3 header", Picker.lv.GetText(0, 3), "Age")
+noDetailsHeader := true
+nCols := Picker.lv.GetCount("Col")
+Loop nCols {
+    if (Picker.lv.GetText(0, A_Index) = "Details")
+        noDetailsHeader := false
+}
+CheckTrue("no column is labelled Details", noDetailsHeader)
+detailsText := "Details of the meeting are in the report"
+detailsRow := FindRowText(Picker.lv, detailsText)
+CheckTrue("details text card has a row", detailsRow > 0)
+Check("details card Item cell is the raw text",
+    detailsRow ? Picker.lv.GetText(detailsRow, 2) : "", detailsText)
+Check("details card still reports kind text",
+    detailsRow ? Picker.lv.GetText(detailsRow, 1) : "", "text")
+
+; ------------------------------------------------------- 3. tab labels + filter
+counts := Cards.Counts()
+labelsOk := true
+badLabels := ""
+Loop Picker.tabs.Length {
+    k := Picker.tabKinds[A_Index]
+    n := (k = "all") ? counts.total : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
+    want := Picker.tabs[A_Index] . " (" . n . ")"
+    got := Picker.tabLabels[A_Index].Value
+    if (got != want)
+        labelsOk := false
+    if (got != want) {
+        if (badLabels = "")
+            badLabels .= got . " != " . want
+        else
+            badLabels .= ", " . got . " != " . want
+    }
+}
+CheckTrue("every tab label carries its (n) count" . (labelsOk ? "" : " [" badLabels "]"), labelsOk)
+Check("tab label 1 is the total", Picker.tabLabels[1].Value, "All (" counts.total ")")
+Check("tab label 2 is the text count", Picker.tabLabels[2].Value, "Text (" counts.byKind["text"] ")")
+
+sel := Picker.SelectTab(2)
+Check("SelectTab returns the index", sel, 2)
+Check("text tab sets the kind", Picker.kind, "text")
+Check("text tab filters the total", Picker.total, counts.byKind["text"])
+Check("text tab row count equals total", Picker.lv.GetCount(), Picker.total)
+onlyText := true
+nRows := Picker.lv.GetCount()
+CheckTrue("text tab has rows to check", nRows > 0)
+Loop nRows {
+    if (Picker.lv.GetText(A_Index, 1) != "text")
+        onlyText := false
+}
+CheckTrue("text tab shows only text-kind rows", onlyText)
+Check("all label keeps the total on the text tab",
+    Picker.tabLabels[1].Value, "All (" counts.total ")")
+
+Picker.SelectTab(1)
+Check("back to all restores the kind", Picker.kind, "all")
+Check("back to all restores the total", Picker.total, counts.total)
+Check("back to all restores the rows", Picker.lv.GetCount(), counts.total)
+
+; --------------------------------------------------------- 4. status line text
+filteredNow := (Trim(Picker.search.Value) != "") || (Picker.kind != "all") || (Picker.sinceUs > 0)
+Check("status equals StatusText for the current state",
+    Picker.status.Value, Picker.StatusText(Picker.loaded, Picker.total, filteredNow))
+Check("status with no filter is the plain total",
+    Picker.status.Value, Format("{} items", Picker.total))
+
+; ---------------------------------------------------------- 5. responsive layout
+; A hidden window has no shown size, so it is moved before layout is measured.
+; If the OS refuses to size a hidden window the assertions below run against
+; whatever client size it actually reports.
+guiMoved := true
+try {
+    Picker.gui.Move(, , 900, 520)
+}
+catch {
+    guiMoved := false
+}
+CheckTrue("hidden gui accepted a client size", guiMoved)
+cx := 0, cy := 0, cw := 0, ch := 0
+Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
+CheckTrue("client area is non-empty", cw > 0 && ch > 0)
+
+CtrlPos(ctl) {
+    ctl.GetPos(&x, &y, &w, &h)
+    return {x: x, y: y, w: w, h: h}
+}
+
+Picker._OnSize(Picker.gui, 0, 900, 520)
+lvPos := CtrlPos(Picker.lv)
+pvPos := CtrlPos(Picker.preview)
+stPos := CtrlPos(Picker.status)
+w1 := ColWidth(Picker.lv, 1)
+w2 := ColWidth(Picker.lv, 2)
+w3 := ColWidth(Picker.lv, 3)
+CheckTrue("column 1 has a positive width", w1 > 0)
+CheckTrue("column 2 has a positive width", w2 > 0)
+CheckTrue("column 3 has a positive width", w3 > 0)
+CheckTrue("column widths fit inside the list (no horizontal bar)",
+    (w1 + w2 + w3) <= lvPos.w)
+Check("Kind column keeps its 100 px width", w1, 100)
+Check("Age column keeps its 90 px width", w3, 90)
+
+lvPos := CtrlPos(Picker.lv)
+pvPos := CtrlPos(Picker.preview)
+stPos := CtrlPos(Picker.status)
+CheckTrue("list lies inside the client rect", Inside(lvPos, cw, ch))
+CheckTrue("preview lies inside the client rect", Inside(pvPos, cw, ch))
+CheckTrue("status line lies inside the client rect", Inside(stPos, cw, ch))
+CheckTrue("preview sits to the right of the list", pvPos.x >= lvPos.x + lvPos.w)
+CheckTrue("preview shares the list body height", pvPos.h = lvPos.h)
+CheckTrue("status line sits below the list", stPos.y >= lvPos.y + lvPos.h)
+CheckTrue("tab strip sits above the list", CtrlPos(Picker.tabLabels[1]).y < lvPos.y)
+CheckTrue("search box sits above the list", CtrlPos(Picker.search).y < lvPos.y)
+
+; ------------------------------- 6. programmatic selection updates the preview
+Picker.SelectTab(2)
+rowA := FindRowText(Picker.lv, "alpha preview first card")
+rowC := FindRowText(Picker.lv, "beta preview second card")
+CheckTrue("first preview row found", rowA > 0)
+CheckTrue("second preview row found", rowC > 0)
+Check("preview rows are different", rowA != rowC, true)
+
+Picker._SelectRow(rowA)
+CheckTrue("preview shows the first card",
+    InStr(Picker.preview.Value, "alpha preview first card") > 0)
+Check("preview is not the other card",
+    InStr(Picker.preview.Value, "beta preview second card"), 0)
+CheckTrue("preview is visible", Picker.preview.Visible)
+CheckTrue("no picture control for a text row", !Picker.picCtl)
+
+Picker._SelectRow(rowC)
+CheckTrue("preview shows the second card",
+    InStr(Picker.preview.Value, "beta preview second card") > 0)
+Check("preview no longer shows the first card",
+    InStr(Picker.preview.Value, "alpha preview first card"), 0)
+CheckTrue("preview stays visible", Picker.preview.Visible)
+CheckTrue("no picture control for a text row", !Picker.picCtl)
+
+Picker.SelectTab(1)
+
+; ------------------------------------------------------ 7. static source checks
+srcPath := A_ScriptDir . "\..\modules\picker.ahk"
+src := FileRead(srcPath)
+CheckTrue("source keeps the s11 Segoe UI font",
+    InStr(src, "g.SetFont(`"s11 cD8D8D8`", `"Segoe UI`")") > 0)
+CheckTrue("source keeps the 40x40 ImageList",
+    InStr(src, "ImageList_Create") > 0 && InStr(src, "`"Int`", 40, `"Int`", 40") > 0)
+CheckTrue("source keeps the 760x440 minimum size", InStr(src, "+MinSize760x440") > 0)
+
+; ------------------------------------------------------------------- cleanup
+Picker.Close()
+SQLiteTest.Close()
+if (g_fail = 0) {
+    for f in [g_db, g_db "-wal", g_db "-shm"]
+        if FileExist(f)
+            FileDelete(f)
+    Say("")
+    Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
+    Say("ALL_ASSERTIONS_PASS")
+    ExitApp(0)
+} else {
+    Say("")
+    Say("ARTIFACTS_LEFT: " g_db)
+    Say(Format("PASS_COUNT={} FAIL_COUNT={}", g_pass, g_fail))
+    Say("ASSERTIONS_FAILED")
+    ExitApp(1)
+}
