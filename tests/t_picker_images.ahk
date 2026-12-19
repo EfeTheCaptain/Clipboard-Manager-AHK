@@ -156,6 +156,14 @@ RowIndex(id) {
     return 0
 }
 
+RowTs(id) {
+    rows := Cards.Page("", "image", 0, 100)
+    for _, r in rows
+        if (r["id"] = id)
+            return r["timestamp"]
+    return 0
+}
+
 ; The stub loader follows the product contract: ref -> {ok,png,len} or
 ; {ok:false,reason}. One shared PNG buffer stands in for every decodable file.
 TestLoader(ref) {
@@ -195,28 +203,34 @@ Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
 Picker.similarCtl.Value := 0
 Picker._OnSimilarChanged()
-Picker.kind := "all"
+Picker.kind := "image"
 Picker._Refresh(true)
 
 iGood := RowIndex(rGood.id)
 iBad := RowIndex(rBad.id)
 iNote := RowIndex(rNote.id)
 iText := RowIndex(rText.id)
+tsGood := RowTs(rGood.id)
+tsBad := RowTs(rBad.id)
+tsNote := RowTs(rNote.id)
+nowUs := SQLiteTest._WallClockUs()
+
 
 ; ---------------------------------------------------------- 1: good image row
 CheckTrue("good image row present", iGood > 0)
 CheckTrue("loader called with the stored reference", g_loaderCalls.Has("C:\synthetic\good.png"))
 cGood := Picker.thumbCache.Get(rGood.id)
 CheckTrue("good image owns a real thumbnail slot", cGood && cGood.slot >= 2 && cGood.slot <= 65)
-Check("good row kind cell", iGood ? Picker.lv.GetText(iGood, 1) : "", "[IMAGE]")
-CheckTrue("good row item cell is not empty", iGood && Picker.lv.GetText(iGood, 2) != "")
+Check("good row col 1 is the title", iGood ? Picker.lv.GetText(iGood, 1) : "", Fmt.DateTime(tsGood))
+Check("good row col 2 is the age", iGood ? Picker.lv.GetText(iGood, 2) : "", Fmt.Ago(tsGood, nowUs))
 
 ; ------------------------------------------------------------ 2: corrupt ref
 CheckTrue("bad image row present", iBad > 0)
 CheckTrue("loader called with the bad reference", g_loaderCalls.Has("C:\synthetic\bad.png"))
 cBad := Picker.thumbCache.Get(rBad.id)
 CheckTrue("corrupt image keeps placeholder slot 1", !cBad)
-Check("bad row kind cell", iBad ? Picker.lv.GetText(iBad, 1) : "", "[IMAGE]")
+Check("bad row col 1 is the title", iBad ? Picker.lv.GetText(iBad, 1) : "", Fmt.DateTime(tsBad))
+Check("bad row col 2 is the age", iBad ? Picker.lv.GetText(iBad, 2) : "", Fmt.Ago(tsBad, nowUs))
 Picker._SelectRow(iBad)
 CheckTrue("corrupt image falls back to text", InStr(Picker.preview.Value, "[Image preview unavailable:") = 1)
 CheckTrue("corrupt fallback leaves the Edit visible", Picker.preview.Visible = true)
@@ -225,16 +239,26 @@ CheckTrue("bad row still intact after failure", RowIndex(rBad.id) = iBad)
 
 ; -------------------------------------------------------- 3: image note row
 CheckTrue("note row present", iNote > 0)
-Check("note row kind cell", iNote ? Picker.lv.GetText(iNote, 1) : "", "[IMAGE NOTE]")
+Check("note row col 1 is the title", iNote ? Picker.lv.GetText(iNote, 1) : "", Fmt.DateTime(tsNote))
+Check("note row col 2 is the age", iNote ? Picker.lv.GetText(iNote, 2) : "", Fmt.Ago(tsNote, nowUs))
 Picker._SelectRow(iNote)
 CheckTrue("note keeps the real IMAGE NOTE preview", InStr(Picker.preview.Value, "[IMAGE NOTE] too large to save") > 0)
 CheckTrue("note leaves the Edit visible", Picker.preview.Visible = true)
 
 ; --------------------------------------------- 4: Picture/Edit follow focus
+; The text row lives only in the All tab now, so cross the tab boundary first.
+Picker.kind := "all"
+Picker._Refresh(true)
+iText := RowIndex(rText.id)
+CheckTrue("text row present in All", iText > 0)
 Picker._SelectRow(iText)
 CheckTrue("text row restores Edit", Picker.preview.Visible = true)
 CheckTrue("text row hides Picture", !Picker.picCtl || Picker.picCtl.Visible = false)
 CheckTrue("text preview shows its own content", InStr(Picker.preview.Value, "picker images text row") > 0)
+; Back to the Images tab for the image rows.
+Picker.kind := "image"
+Picker._Refresh(true)
+iGood := RowIndex(rGood.id)
 Picker._SelectRow(iGood)
 CheckTrue("good image shows Picture", Picker.picCtl && Picker.picCtl.Visible = true)
 CheckTrue("good image hides Edit", Picker.preview.Visible = false)
@@ -242,9 +266,18 @@ CheckTrue("good image hides Edit", Picker.preview.Visible = false)
 ; the observable proof that a real pane-sized bitmap was composed and kept.
 CheckTrue("Picture holds a cached bitmap", Picker.previewCache.Get(rGood.id) > 0)
 Check("cached preview belongs to selected image", Picker.cachedPreviewId, rGood.id)
+; Toggle back to the text row and the cached image row — both survive the switch.
+; Each toggle now also swaps tabs: text lives in All, images in Images.
+Picker.kind := "all"
+Picker._Refresh(true)
+iText := RowIndex(rText.id)
 Picker._SelectRow(iText)
 CheckTrue("second toggle restores Edit", Picker.preview.Visible = true)
 CheckTrue("second toggle hides Picture", Picker.picCtl.Visible = false)
+Picker.kind := "image"
+Picker._Refresh(true)
+iGood := RowIndex(rGood.id)
+iBad := RowIndex(rBad.id)
 Picker._SelectRow(iGood)
 CheckTrue("cached image shows Picture again", Picker.picCtl.Visible = true && Picker.preview.Visible = false)
 Picker._SelectRow(iBad)
@@ -260,7 +293,7 @@ Loop 70 {
     bulkIds.Push(rb.id)
 }
 Picker._Refresh(true)
-CheckTrue("bulk refresh loaded all rows", Picker.loaded >= 74)
+CheckTrue("bulk refresh loaded all rows", Picker.loaded >= 73)
 CheckTrue("thumbnail cache stays at or below 64", Picker.thumbCache.Count() <= 64)
 CheckTrue("thumbnail cache really filled", Picker.thumbCache.Count() > 8)
 ; _Refresh rebuilt the row list, so row indices from before are stale.
@@ -273,7 +306,14 @@ CheckTrue("preview cache stays at or below 8", Picker.previewCache.Count() <= 8)
 ; ------------------------------------- resize re-fits the current image preview
 ; Select a text row first, then the good image row, so the picture is live
 ; and its size is the old pane's letterbox, not an arbitrary number.
+; The text row lives in the All tab and the image row in the Images tab.
+Picker.kind := "all"
+Picker._Refresh(true)
+iText := RowIndex(rText.id)
 Picker._SelectRow(iText)
+Picker.kind := "image"
+Picker._Refresh(true)
+iGood := RowIndex(rGood.id)
 Picker._SelectRow(iGood)
 CheckTrue("picture visible before resize", Picker.picCtl.Visible = true)
 oldW := 0, oldH := 0, oldPW := 0, oldPH := 0

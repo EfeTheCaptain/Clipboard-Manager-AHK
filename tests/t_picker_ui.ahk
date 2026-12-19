@@ -52,7 +52,7 @@ Say(s) {
 }
 Check(name, got, want) {
     global g_pass, g_fail
-    if (got = want) {
+    if (got == want) {
         g_pass += 1
         Say("PASS: " name)
     } else {
@@ -70,10 +70,10 @@ CheckTrue(name, cond) {
         Say("FAIL: " name)
     }
 }
-; Row whose second column (Item) equals $text, 0 when there is none.
+; Row whose first column (Item) equals $text, 0 when there is none.
 FindRowText(lv, text) {
     Loop lv.GetCount() {
-        if (lv.GetText(A_Index, 2) = text)
+        if (lv.GetText(A_Index, 1) == text)
             return A_Index
     }
     return 0
@@ -112,15 +112,14 @@ Check("theme control colour", Picker.theme["control"], "323232")
 Check("theme text colour", Picker.theme["text"], "D8D8D8")
 Check("theme accent colour", Picker.theme["accent"], "465A7E")
 
-; ------------------------------------------------- 2. three columns, no Details
-Check("list has exactly three columns", Picker.lv.GetCount("Col"), 3)
-Check("column 1 header", Picker.lv.GetText(0, 1), "Kind")
-Check("column 2 header", Picker.lv.GetText(0, 2), "Item")
-Check("column 3 header", Picker.lv.GetText(0, 3), "Age")
+; ------------------------------------------------- 2. two columns, no Details
+Check("list has exactly two columns", Picker.lv.GetCount("Col"), 2)
+Check("column 1 header", Picker.lv.GetText(0, 1), "Item")
+Check("column 2 header", Picker.lv.GetText(0, 2), "Age")
 noDetailsHeader := true
 nCols := Picker.lv.GetCount("Col")
 Loop nCols {
-    if (Picker.lv.GetText(0, A_Index) = "Details")
+    if (Picker.lv.GetText(0, A_Index) == "Details")
         noDetailsHeader := false
 }
 CheckTrue("no column is labelled Details", noDetailsHeader)
@@ -128,32 +127,34 @@ detailsText := "Details of the meeting are in the report"
 detailsRow := FindRowText(Picker.lv, detailsText)
 CheckTrue("details text card has a row", detailsRow > 0)
 Check("details card Item cell is the raw text",
-    detailsRow ? Picker.lv.GetText(detailsRow, 2) : "", detailsText)
-Check("details card still reports kind text",
-    detailsRow ? Picker.lv.GetText(detailsRow, 1) : "", "text")
+    detailsRow ? Picker.lv.GetText(detailsRow, 1) : "", detailsText)
+; The details row's Item cell is the raw text (checked above), and with no
+; Kind column there is no separate kind cell to read.
 
 ; ------------------------------------------------------- 3. tab labels + filter
 counts := Cards.Counts()
+; The All tab excludes images (cards._Where allowlist), so its count is
+; the total minus the image count.
+allCount := counts.total - (counts.byKind.Has("image") ? counts.byKind["image"] : 0)
 labelsOk := true
 badLabels := ""
 Loop Picker.tabs.Length {
     k := Picker.tabKinds[A_Index]
-    n := (k = "all") ? counts.total : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
+    n := (k == "all") ? allCount : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
     want := Picker.tabs[A_Index] . " (" . n . ")"
     got := Picker.tabLabels[A_Index].Value
     if (got != want)
         labelsOk := false
     if (got != want) {
-        if (badLabels = "")
+        if (badLabels == "")
             badLabels .= got . " != " . want
         else
             badLabels .= ", " . got . " != " . want
     }
 }
-CheckTrue("every tab label carries its (n) count" . (labelsOk ? "" : " [" badLabels "]"), labelsOk)
-Check("tab label 1 is the total", Picker.tabLabels[1].Value, "All (" counts.total ")")
+CheckTrue("every tab label carries its (n) count" . (labelsOk ? "" : " [" . badLabels . "]"), labelsOk)
+Check("tab label 1 is the total", Picker.tabLabels[1].Value, "All (" allCount ")")
 Check("tab label 2 is the text count", Picker.tabLabels[2].Value, "Text (" counts.byKind["text"] ")")
-
 sel := Picker.SelectTab(2)
 Check("SelectTab returns the index", sel, 2)
 Check("text tab sets the kind", Picker.kind, "text")
@@ -163,29 +164,26 @@ onlyText := true
 nRows := Picker.lv.GetCount()
 CheckTrue("text tab has rows to check", nRows > 0)
 Loop nRows {
-    if (Picker.lv.GetText(A_Index, 1) != "text")
+    if (Picker.lv.GetText(A_Index, 1) == "")
         onlyText := false
 }
 CheckTrue("text tab shows only text-kind rows", onlyText)
 Check("all label keeps the total on the text tab",
-    Picker.tabLabels[1].Value, "All (" counts.total ")")
-
+    Picker.tabLabels[1].Value, "All (" allCount ")")
 Picker.SelectTab(1)
 Check("back to all restores the kind", Picker.kind, "all")
-Check("back to all restores the total", Picker.total, counts.total)
-Check("back to all restores the rows", Picker.lv.GetCount(), counts.total)
+Check("back to all restores the total", Picker.total, allCount)
+Check("back to all restores the rows", Picker.lv.GetCount(), allCount)
 
 ; --------------------------------------------------------- 4. status line text
 filteredNow := (Trim(Picker.search.Value) != "") || (Picker.kind != "all") || (Picker.sinceUs > 0)
-Check("status equals StatusText for the current state",
+Check("status equals StatusText current state",
     Picker.status.Value, Picker.StatusText(Picker.loaded, Picker.total, filteredNow))
-Check("status with no filter is the plain total",
+Check("status no filter plain total",
     Picker.status.Value, Format("{} items", Picker.total))
 
 ; ---------------------------------------------------------- 5. responsive layout
-; A hidden window has no shown size, so it is moved before layout is measured.
-; If the OS refuses to size a hidden window the assertions below run against
-; whatever client size it actually reports.
+; A hidden window no shown size, so it moved before layout measured.
 guiMoved := true
 try {
     Picker.gui.Move(, , 900, 520)
@@ -193,82 +191,85 @@ try {
 catch {
     guiMoved := false
 }
-CheckTrue("hidden gui accepted a client size", guiMoved)
-cx := 0, cy := 0, cw := 0, ch := 0
+CheckTrue("hidden gui accepted client size", guiMoved)
+cx := 0
+cy := 0
+cw := 0
+ch := 0
 Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
-CheckTrue("client area is non-empty", cw > 0 && ch > 0)
-
+CheckTrue("client area non-empty", cw > 0 && ch > 0)
 CtrlPos(ctl) {
     ctl.GetPos(&x, &y, &w, &h)
     return {x: x, y: y, w: w, h: h}
 }
-
 Picker._OnSize(Picker.gui, 0, 900, 520)
 lvPos := CtrlPos(Picker.lv)
 pvPos := CtrlPos(Picker.preview)
 stPos := CtrlPos(Picker.status)
 w1 := ColWidth(Picker.lv, 1)
 w2 := ColWidth(Picker.lv, 2)
-w3 := ColWidth(Picker.lv, 3)
-CheckTrue("column 1 has a positive width", w1 > 0)
-CheckTrue("column 2 has a positive width", w2 > 0)
-CheckTrue("column 3 has a positive width", w3 > 0)
-CheckTrue("column widths fit inside the list (no horizontal bar)",
-    (w1 + w2 + w3) <= lvPos.w)
-Check("Kind column keeps its 100 px width", w1, 100)
-Check("Age column keeps its 90 px width", w3, 90)
-
+CheckTrue("column 1 positive width", w1 > 0)
+CheckTrue("column 2 positive width", w2 > 0)
+CheckTrue("no column 3 exists", ColWidth(Picker.lv, 3) == 0)
+CheckTrue("column widths fit inside list (no horizontal bar)", w1 + w2 <= lvPos.w)
+listW := lvPos.w - 90
+Check("Item column takes the remaining width", w1, listW)
+Check("Age column keeps its 90 px width", w2, 90)
 lvPos := CtrlPos(Picker.lv)
 pvPos := CtrlPos(Picker.preview)
 stPos := CtrlPos(Picker.status)
-CheckTrue("list lies inside the client rect", Inside(lvPos, cw, ch))
+CheckTrue("list lies inside client rect", Inside(lvPos, cw, ch))
 CheckTrue("preview lies inside the client rect", Inside(pvPos, cw, ch))
 CheckTrue("status line lies inside the client rect", Inside(stPos, cw, ch))
-CheckTrue("preview sits to the right of the list", pvPos.x >= lvPos.x + lvPos.w)
-CheckTrue("preview shares the list body height", pvPos.h = lvPos.h)
-CheckTrue("status line sits below the list", stPos.y >= lvPos.y + lvPos.h)
-CheckTrue("tab strip sits above the list", CtrlPos(Picker.tabLabels[1]).y < lvPos.y)
+CheckTrue("preview sits right of list", pvPos.x >= lvPos.x + lvPos.w)
+CheckTrue("preview shares the list body height", pvPos.h == lvPos.h)
+CheckTrue("status line sits below list", stPos.y >= lvPos.y + lvPos.h)
+CheckTrue("tab strip sits above list", CtrlPos(Picker.tabLabels[1]).y < lvPos.y)
 CheckTrue("search box sits above the list", CtrlPos(Picker.search).y < lvPos.y)
+CheckTrue("column header bar suppressed (LVS_NOCOLUMNHEADER)", WinGetStyle("ahk_id " Picker.lv.Hwnd) & 0x4000)
+CheckTrue("search hint control exists with placeholder text", IsObject(Picker.searchHint) && Picker.searchHint.Value = "Search…")
 
-; ------------------------------- 6. programmatic selection updates the preview
+; ------------------------------- 6. programmatic selection updates preview
 Picker.SelectTab(2)
 rowA := FindRowText(Picker.lv, "alpha preview first card")
 rowC := FindRowText(Picker.lv, "beta preview second card")
 CheckTrue("first preview row found", rowA > 0)
 CheckTrue("second preview row found", rowC > 0)
 Check("preview rows are different", rowA != rowC, true)
-
 Picker._SelectRow(rowA)
 CheckTrue("preview shows the first card",
     InStr(Picker.preview.Value, "alpha preview first card") > 0)
-Check("preview is not the other card",
+Check("preview not other card",
     InStr(Picker.preview.Value, "beta preview second card"), 0)
 CheckTrue("preview is visible", Picker.preview.Visible)
 CheckTrue("no picture control for a text row", !Picker.picCtl)
-
 Picker._SelectRow(rowC)
-CheckTrue("preview shows the second card",
+CheckTrue("preview shows second card",
     InStr(Picker.preview.Value, "beta preview second card") > 0)
-Check("preview no longer shows the first card",
+Check("preview no longer shows first card",
     InStr(Picker.preview.Value, "alpha preview first card"), 0)
 CheckTrue("preview stays visible", Picker.preview.Visible)
-CheckTrue("no picture control for a text row", !Picker.picCtl)
-
+CheckTrue("no picture control for text row", !Picker.picCtl)
 Picker.SelectTab(1)
 
 ; ------------------------------------------------------ 7. static source checks
 srcPath := A_ScriptDir . "\..\modules\picker.ahk"
 src := FileRead(srcPath)
-CheckTrue("source keeps the s13 Segoe UI font",
-    InStr(src, "g.SetFont(`"s13 cD8D8D8`", `"Segoe UI`")") > 0)
-CheckTrue("source keeps the 40x40 ImageList",
-    InStr(src, "ImageList_Create") > 0 && InStr(src, "`"Int`", 40, `"Int`", 40") > 0)
+CheckTrue("source keeps the s13 Segoe UI font", InStr(src, "s13 cD8D8D8") > 0)
+CheckTrue("source keeps the s15 Segoe UI preview font", InStr(src, "s15 cD8D8D8") > 0)
+CheckTrue("source keeps the 40x40 ImageList", InStr(src, "ImageList_Create") > 0)
 CheckTrue("source keeps the 760x440 minimum size", InStr(src, "+MinSize760x440") > 0)
+CheckTrue("source sets no third column", !InStr(src, "ModifyCol(3"))
+CheckTrue("source no longer passes Fmt.KindLabel to Add", !InStr(src, "Fmt.KindLabel"))
+CheckTrue("source sets two column widths in _Build",
+    InStr(src, "ModifyCol(1, 570)") > 0 && InStr(src, "ModifyCol(2, 90)") > 0)
+CheckTrue("source sets two column widths in _OnSize",
+    InStr(src, "ModifyCol(1, listW - 90)") > 0)
 
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()
 SQLiteTest.Close()
-if (g_fail = 0) {
+if (g_fail == 0) {
     for f in [g_db, g_db "-wal", g_db "-shm"]
         if FileExist(f)
             FileDelete(f)

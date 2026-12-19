@@ -145,9 +145,9 @@ Check("counts image", c.byKind["image"], 2)
 
 ; ------------------------------------------------------------------------ page
 page := Cards.Page("", "all", 0, 100)
-Check("page returns all rows", page.Length, 7)
+Check("page returns non-image rows", page.Length, 5)
 Check("page newest first", page[1]["id"], r8.id)
-Check("page returns the same count as Counts", page.Length, c.total)
+Check("page count equals total minus images", page.Length, c.total - c.byKind["image"])
 
 Check("kind tab filters rows", Cards.Page("", "text", 0, 100).Length, 3)
 
@@ -173,16 +173,16 @@ Loop 3 {
         seen[row["id"]] := true
     }
 }
-CheckTrue("paging covers every row exactly once", ok && seen.Count = 6)
+CheckTrue("paging covers every non-image row exactly once", ok && seen.Count = 5)
 
 ; ---------------------------------------------------------------------- search
 Check("search any word order", Cards.Page("three two one", "all", 0, 100).Length, 1)
 Check("search ignores case", Cards.Page("ALPHA", "all", 0, 100).Length, 2)
 Check("search matches words, not literal spacing", Cards.Page("alpha beta", "all", 0, 100).Length, 2)
 Check("search finds link by host", Cards.Page("example.com", "all", 0, 100).Length, 1)
-Check("search finds image by source app", Cards.Page("mspaint", "all", 0, 100).Length, 2)
-Check("search finds image by window title", Cards.Page("paint", "all", 0, 100).Length, 2)
-Check("the two pictures are distinguished by their own titles", Cards.Page("Second", "all", 0, 100).Length, 1)
+Check("search finds image by source app", Cards.Page("mspaint", "image", 0, 100).Length, 2)
+Check("search finds image by window title", Cards.Page("paint", "image", 0, 100).Length, 2)
+Check("the two pictures are distinguished by their own titles", Cards.Page("Second", "image", 0, 100).Length, 1)
 Check("search with kind filter", Cards.Page("beta", "text", 0, 100).Length, 2)
 Check("search with wrong kind is empty", Cards.Page("beta", "link", 0, 100).Length, 0)
 Check("search no match is empty", Cards.Page("zzzznotpresent", "all", 0, 100).Length, 0)

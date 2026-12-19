@@ -471,6 +471,8 @@ class Cards {
             params.Push(kind)
         } else if (vague) {
             clauses.Push("kind IN ('text','link','code','table','web','list')")
+        } else if (kind == "all") {
+            clauses.Push("kind != 'image'")
         }
         if (sinceUs > 0) {
             clauses.Push("timestamp >= ?")

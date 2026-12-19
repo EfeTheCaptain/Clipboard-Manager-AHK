@@ -153,7 +153,7 @@ Picker._OnSimilarChanged()
 Picker._OnVagueChanged()
 Picker.search.Value := "mspaint"
 Picker._Refresh(true)
-CheckTrue("exact All rows contain IMG", _Contains(Picker.rows, rI.id))
+CheckTrue("exact All rows exclude IMG", !_Contains(Picker.rows, rI.id))
 
 ; -------------------------------------------------------------- empty similar
 Picker.search.Value := ""

@@ -82,7 +82,7 @@ rList := Product.IntakeText("milk`neggs`nrice", "notepad.exe", "shopping")
 Check("exact count purple garage", Cards.SearchCount("purple garage", "all"), 1)
 ep := Cards.Page("purple garage", "all", 0, 100)
 Check("exact page first id", ep.Length ? ep[1]["id"] : 0, rA.id)
-Check("exact empty page includes image", Cards.Page("", "all", 0, 100).Length, 8)
+Check("exact empty page excludes image", Cards.Page("", "all", 0, 100).Length, 7)
 Check("exact no match", Cards.SearchCount("zzzznotpresent", "all"), 0)
 
 ; -------------------------------------------------------------- vague mode

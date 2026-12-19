@@ -206,6 +206,15 @@ class Picker {
 
         Picker.search := g.Add("Edit", "x10 y8 w430 h30 Background323232 cD8D8D8", "")
         Picker.search.OnEvent("Change", ObjBindMethod(Picker, "_OnSearchChanged"))
+        ; Darker "Search…" hint over the empty box. Separate Static, so it can
+        ; never enter the query; WS_EX_TRANSPARENT (0x80) keeps clicks on the
+        ; Edit underneath. Visible only while the box is empty AND unfocused.
+        Picker.searchHint := g.Add("Text", "x16 y13 w200 h22 Background323232 c808080", "Search…")
+        Picker.searchHint.Visible := false
+        exStyle := DllCall("user32\GetWindowLongPtr", "Ptr", Picker.searchHint.Hwnd, "Int", -20, "Ptr")
+        DllCall("user32\SetWindowLongPtr", "Ptr", Picker.searchHint.Hwnd, "Int", -20, "Ptr", exStyle | 0x80, "Ptr")
+        Picker.search.OnEvent("Focus", ObjBindMethod(Picker, "_OnSearchFocus"))
+        Picker.search.OnEvent("LoseFocus", ObjBindMethod(Picker, "_OnSearchLoseFocus"))
 
         Picker.timeCtl := g.Add("ComboBox", "x450 y8 w140 Background323232 cD8D8D8", ["Any time", "Today", "Last 7 days", "Last 30 days"])
         Picker.timeCtl.Value := 1
@@ -228,11 +237,10 @@ class Picker {
         ; a theme-colored placeholder; slots 2..65 hold up to 64 thumbnails, and
         ; slotOwner tracks which card owns a slot so a replaced slot forgets it.
         Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 40, "Int", 40, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
-        Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi Background323232 cD8D8D8", ["Kind", "Item", "Age"])
+        Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi -Hdr Background323232 cD8D8D8", ["Item", "Age"])
         Picker.lv.SetImageList(Picker.thumbIL, 0)
-        Picker.lv.ModifyCol(1, 100)
-        Picker.lv.ModifyCol(2, 440)
-        Picker.lv.ModifyCol(3, 90)
+        Picker.lv.ModifyCol(1, 570)
+        Picker.lv.ModifyCol(2, 90)
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("Click", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
@@ -265,6 +273,7 @@ class Picker {
         ; so the text handed to the control is never rewritten - hard line breaks
         ; survive, and the stored and pasted bytes are untouched.
         Picker.preview := g.Add("Edit", "x680 y80 w370 h420 ReadOnly +Wrap vscroll Background323232 cD8D8D8", "")
+        Picker.preview.SetFont("s15 cD8D8D8", "Segoe UI")
         ; The image preview is a Picture control created lazily on the first
         ; image selection (in _OnFocus); it shares this pane with the Edit above.
 
@@ -295,6 +304,7 @@ class Picker {
         OnMessage(0x0100, ObjBindMethod(Picker, "_OnKeyDown")) ; WM_KEYDOWN
 
         Picker.gui := g
+        Picker._UpdateSearchHint()
     }
 
     ; ---------------------------------------------------------------- filters
@@ -377,6 +387,8 @@ class Picker {
     }
 
     static _OnSearchChanged(*) {
+        ; Keep the empty-box hint in sync at once, not only after the timer.
+        Picker._UpdateSearchHint()
         ; Re-run the query shortly after typing stops, not on every keystroke.
         SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
     }
@@ -476,7 +488,7 @@ class Picker {
                         iconOpt := "Icon" slot
                 }
             }
-            Picker.lv.Add(iconOpt, Fmt.KindLabel(row), Fmt.Title(row, now), Fmt.Ago(row["timestamp"], now))
+            Picker.lv.Add(iconOpt, Fmt.Title(row, now), Fmt.Ago(row["timestamp"], now))
             Picker.rows.Push(row["id"])
         }
         Picker.loaded += page.Length
@@ -513,9 +525,12 @@ class Picker {
     static _SetTabTitles(counts) {
         if !Picker.tabLabels.Length
             return
+        ; The All tab excludes images (cards._Where allowlist), so its
+        ; count is the total minus the image count.
+        allCount := counts.total - (counts.byKind.Has("image") ? counts.byKind["image"] : 0)
         Loop Picker.tabs.Length {
             k := Picker.tabKinds[A_Index]
-            n := (k = "all") ? counts.total : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
+            n := (k = "all") ? allCount : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
             text := Picker.tabs[A_Index] . " (" . n . ")"
             Picker.tabLabels[A_Index].Value := text
         }
@@ -859,6 +874,18 @@ class Picker {
         return DllCall("GetFocus", "Ptr") = Picker.search.Hwnd
     }
 
+    static _OnSearchFocus(*) {
+        Picker.searchHint.Visible := false
+    }
+
+    static _OnSearchLoseFocus(*) {
+        Picker._UpdateSearchHint()
+    }
+
+    static _UpdateSearchHint() {
+        Picker.searchHint.Visible := (Picker.search.Value = "" && !Picker._FocusIsSearch())
+    }
+
     ; ------------------------------------------------------- giving focus back
     ; The window is opened by a hotkey, so the application the owner was typing
     ; in loses focus. Hiding the window does not give it back: the foreground
@@ -977,9 +1004,8 @@ class Picker {
             Picker.picCtl.Move(10 + listW + 10 + 4, bodyTop + 4, prevW - 8, bodyH - 8)
         Picker.status.Move(10, ch - 30, cw - 20, 26)
         ; Column widths never exceed the list width, so no horizontal bar.
-        Picker.lv.ModifyCol(1, 100)
-        Picker.lv.ModifyCol(3, 90)
-        Picker.lv.ModifyCol(2, listW - 100 - 90 - 12)
+        Picker.lv.ModifyCol(1, listW - 90)
+        Picker.lv.ModifyCol(2, 90)
         ; Cached previews are sized for the old pane; refit for the new one.
         if (Picker.previewCache) {
             Picker.previewCache.Clear()
