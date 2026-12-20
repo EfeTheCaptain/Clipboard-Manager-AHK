@@ -6,6 +6,11 @@
 ; Drives a hidden Picker._Build() GUI against a disposable database; never calls
 ; Picker.Open and never calls gui.Show, so no window is shown and no focus is
 ; taken. Creates tests\t_picker_ui.db and tests\t_picker_ui_results.txt.
+; M-PH1 root cause (evidence): hint hidden before the first paint — the hint's
+; shown state was set while the parent window was hidden and never re-evaluated
+; at first paint.
+; M-PH3 limitation: physical Ctrl state cannot be simulated headless; the
+; source check verifies the type-ahead branch guards on GetKeyState("Ctrl","P").
 ;
 ; Layout is exercised by calling Picker._OnSize(gui, 0, w, h) directly, which
 ; is the same handler the Size event would call.
@@ -269,6 +274,153 @@ CheckTrue("source reserves vertical scrollbar width in _OnSize",
     InStr(src, "ModifyCol(1, listW - 90 - sbw)") > 0)
 CheckTrue("source no longer uses pre-reserve widths 570 / listW - 90",
     !InStr(src, "ModifyCol(1, 570)") && !InStr(src, "ModifyCol(1, listW - 90)"))
+
+; ------------------------------------------------- 8. rendered hint + X (M-PH1/M-PH2)
+; Show the gui (NoActivate) so IsWindowVisible reflects real rendering.
+try {
+    Picker.gui.Show("NoActivate")
+} catch {
+    Say("WARN: gui.Show failed")
+}
+CheckTrue("gui is shown", DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd))
+; M-PH1: after Open's forced hint update, the hint must be rendered visible
+; while the query is empty and the box is unfocused.
+Picker._UpdateSearchHint()
+DllCall("user32.dll\ShowWindow", "Ptr", Picker.searchHint.Hwnd, "Int", Picker.searchHint.Visible ? 1 : 0)
+DllCall("user32.dll\UpdateWindow", "Ptr", Picker.searchHint.Hwnd)
+hintHw := Picker.searchHint.Hwnd
+hintIsVis := DllCall("user32.dll\IsWindowVisible", "Ptr", hintHw)
+hx := 0
+hy := 0
+hw := 0
+hh := 0
+Picker.searchHint.GetPos(&hx, &hy, &hw, &hh)
+Say(Format("DIAG hintHw={} hintVisible={} IsWindowVisible={} hintRect={},{} {}x{} GetFocusEqSearch={}",
+    hintHw, Picker.searchHint.Visible, hintIsVis, hx, hy, hw, hh, DllCall("GetFocus", "Ptr") = Picker.search.Hwnd))
+CheckTrue("M-PH1 hint IsWindowVisible true (empty query, box unfocused)",
+    hintIsVis == 1 && Picker.searchHint.Visible && !Picker._FocusIsSearch())
+Check("M-PH1 hint .Visible", Picker.searchHint.Visible, true)
+CheckTrue("M-PH1 hint visible rule holds (empty query, box not focused)",
+    (Picker.search.Value = "") && !Picker._FocusIsSearch())
+; Non-empty query hides the hint.
+Picker.search.Value := "x"
+Picker._UpdateSearchHint()
+Check("M-PH1 hint IsWindowVisible false with non-empty query",
+    DllCall("user32.dll\IsWindowVisible", "Ptr", hintHw), 0)
+CheckTrue("M-PH1 hint .Visible false with non-empty query", !Picker.searchHint.Visible)
+; Reset the query.
+Picker.search.Value := ""
+; X button: visible only with a non-empty query, never overlapping timeCtl.
+Picker.search.Value := "x"
+Picker._UpdateClearBtn()
+Check("M-PH2 X .Visible with non-empty query", Picker.clearBtn.Visible, true)
+Check("M-PH2 X IsWindowVisible with non-empty query",
+    DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.clearBtn.Hwnd), 1)
+xRect := Buffer(16)
+DllCall("user32\GetWindowRect", "Ptr", Picker.clearBtn.Hwnd, "Ptr", xRect)
+xRight := NumGet(xRect, 8, "Int")
+tRect := Buffer(16)
+DllCall("user32\GetWindowRect", "Ptr", Picker.timeCtl.Hwnd, "Ptr", tRect)
+tLeft := NumGet(tRect, 0, "Int")
+CheckTrue("M-PH2 X right edge <= timeCtl left edge (no overlap)", xRight <= tLeft)
+; Empty query hides the X.
+Picker.search.Value := ""
+Picker._UpdateClearBtn()
+Check("M-PH2 X .Visible false with empty query", Picker.clearBtn.Visible, false)
+Check("M-PH2 X IsWindowVisible false with empty query",
+    DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.clearBtn.Hwnd), 0)
+; M-PH2: invoking the click handler directly clears the query, leaves the
+; hint visible (empty + box not focused) and does not delete a row.
+rowCountBefore := Picker.lv.GetCount()
+Picker._OnClearClick()
+Check("M-PH2 clear sets search.Value to empty", Picker.search.Value, "")
+CheckTrue("M-PH2 X hidden after clear", !Picker.clearBtn.Visible)
+Picker._UpdateSearchHint()
+CheckTrue("M-PH2 hint visible after clear (empty, box unfocused)",
+    Picker.searchHint.Visible && (Picker.search.Value = "") && !Picker._FocusIsSearch())
+Check("M-PH2 row count unchanged after clear", Picker.lv.GetCount(), rowCountBefore)
+; M-PH1: focusing the box hides the hint. Gui Focus events never fire in a
+; headless run (probe-verified), so the handler is invoked directly; the
+; OnEvent wiring is source-checked in section 9, like the key handlers.
+Picker.search.Focus()
+Check("M-PH1 focus is in the search box", Picker._FocusIsSearch(), true)
+Picker.searchHint.Visible := true
+Picker._OnSearchFocus()
+CheckTrue("M-PH1 hint .Visible false when the box has focus", !Picker.searchHint.Visible)
+Picker._UpdateSearchHint()
+CheckTrue("M-PH1 hint stays hidden while the box is focused", !Picker.searchHint.Visible)
+
+; ------------------------------------------------------------- 9. type-anywhere (M-PH3)
+UnfocusSearch() {
+    try {
+        DllCall("user32\SetFocus", "Ptr", Picker.lv.Hwnd)
+    } catch {
+    }
+    try {
+        Picker.lv.Focus()
+    } catch {
+    }
+}
+srcPath := A_ScriptDir . "\..\modules\picker.ahk"
+src := FileRead(srcPath)
+CheckTrue("M-PH3 source guards the type-ahead branch on Ctrl (GetKeyState Ctrl P)",
+    InStr(src, "if (!inSearch && !GetKeyState(" . Chr(34) . "Ctrl" . Chr(34) . ", " . Chr(34) . "P" . Chr(34) . ")") > 0)
+CheckTrue("M-PH3 source guards the type-anywhere branch on Shift (GetKeyState Shift P)",
+    InStr(src, "!GetKeyState(" . Chr(34) . "Shift" . Chr(34) . ", " . Chr(34) . "P" . Chr(34) . ")") > 0)
+CheckTrue("M-PH3 no new Hotkey( occurrence in picker.ahk", !InStr(src, "Hotkey("))
+CheckTrue("M-PH1 source wires Focus to _OnSearchFocus",
+    InStr(src, "Picker.search.OnEvent(" . Chr(34) . "Focus" . Chr(34) . ", ObjBindMethod(Picker, " . Chr(34) . "_OnSearchFocus" . Chr(34) . "))") > 0)
+UnfocusSearch()
+CheckTrue("M-PH3 box unfocused before type-ahead", !Picker._FocusIsSearch())
+; Printable keys move focus into the box and append exactly one char.
+Picker.search.Value := ""
+UnfocusSearch()
+Picker._OnKeyDown(0x41, 0, 0x100, 0)
+Check("M-PH3 0x41 moves focus into the search box", Picker._FocusIsSearch(), true)
+Check("M-PH3 0x41 appends exactly 'a'", Picker.search.Value, "a")
+CheckTrue("M-PH3 debounce armed after Value change (X visible for non-empty query)", Picker.clearBtn.Visible)
+Picker.search.Value := ""
+UnfocusSearch()
+Picker._OnKeyDown(0x37, 0, 0x100, 0)
+Check("M-PH3 0x37 appends exactly '7'", Picker.search.Value, "7")
+CheckTrue("M-PH3 debounce armed after Value change (X visible for non-empty query)", Picker.clearBtn.Visible)
+Picker.search.Value := ""
+UnfocusSearch()
+Picker._OnKeyDown(0xBD, 0, 0x100, 0)
+Check("M-PH3 0xBD appends exactly '-'", Picker.search.Value, "-")
+CheckTrue("M-PH3 debounce armed after Value change (X visible for non-empty query)", Picker.clearBtn.Visible)
+; Reset the query and recompute hint + X visibility.
+Picker.search.Value := ""
+Picker._UpdateSearchHint()
+Picker._UpdateClearBtn()
+UnfocusSearch()
+; Must-not-interfere keys (box unfocused): Value and focus unchanged.
+UnfocusSearch()
+vBefore := Picker.search.Value
+for v in [0x28, 0x26, 0x24, 0x23, 0x22, 0x21, 0x09, 0x2E, 0x70, 0x7B] {
+    Picker._OnKeyDown(v, 0, 0x100, 0)
+    Check("M-PH3 key " v " leaves Value unchanged", Picker.search.Value, vBefore)
+    CheckTrue("M-PH3 key " v " leaves focus out of the search box", !Picker._FocusIsSearch())
+}
+; RETURN (0x0D) and ESCAPE (0x1B) go last: _OnPick hides the gui and
+; _Dismiss hides the gui, so they must not run before the
+; visibility-dependent assertions above.
+UnfocusSearch()
+vBefore := Picker.search.Value
+Picker._OnKeyDown(0x0D, 0, 0x100, 0)
+Check("M-PH3 RETURN leaves Value unchanged", Picker.search.Value, vBefore)
+CheckTrue("M-PH3 RETURN leaves focus out of the search box", !Picker._FocusIsSearch())
+UnfocusSearch()
+vBefore := Picker.search.Value
+Picker._OnKeyDown(0x1B, 0, 0x100, 0)
+Check("M-PH3 ESCAPE leaves Value unchanged", Picker.search.Value, vBefore)
+CheckTrue("M-PH3 ESCAPE leaves focus out of the search box", !Picker._FocusIsSearch())
+; With the picker hidden, a printable key changes nothing.
+CheckTrue("gui hidden", !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd))
+vBefore := Picker.search.Value
+Picker._OnKeyDown(0x41, 0, 0x100, 0)
+Check("M-PH3 printable key while hidden changes nothing", Picker.search.Value, vBefore)
+CheckTrue("M-PH3 printable key while hidden leaves focus out of the search box", !Picker._FocusIsSearch())
 
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()

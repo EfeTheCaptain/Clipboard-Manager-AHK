@@ -45,6 +45,8 @@ class Picker {
     static thumbSlot := 2
     static slotOwner := 0
     static search := 0
+    static searchHint := 0
+    static clearBtn := 0
     static timeCtl := 0
     static vagueCtl := 0
     static preview := 0
@@ -93,6 +95,10 @@ class Picker {
         Picker._Refresh(true)
         Picker.gui.Show("w1060 h620")
         Picker._StartFocusWatch()
+        ; Re-evaluate and force the hint after its parent is first shown.
+        Picker._UpdateSearchHint()
+        DllCall("user32.dll\ShowWindow", "Ptr", Picker.searchHint.Hwnd, "Int", Picker.searchHint.Visible ? 1 : 0)
+        DllCall("user32.dll\UpdateWindow", "Ptr", Picker.searchHint.Hwnd)
         ; Force layout and paint so the measured time really means "visible".
         Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
         DllCall("user32.dll\UpdateWindow", "Ptr", Picker.gui.Hwnd)
@@ -159,6 +165,11 @@ class Picker {
 
     static Close() {
         SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 0)
+        ; A close can land while the search debounce is still pending (type,
+        ; then close within the 180 ms window). Cancel it and the focus watch
+        ; here so nothing fires against controls Destroy() is about to remove.
+        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        Picker._StopFocusWatch()
         if Picker.gui {
             if (Picker.thumbIL) {
                 DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.thumbIL)
@@ -215,6 +226,11 @@ class Picker {
         DllCall("user32\SetWindowLongPtr", "Ptr", Picker.searchHint.Hwnd, "Int", -20, "Ptr", exStyle | 0x80, "Ptr")
         Picker.search.OnEvent("Focus", ObjBindMethod(Picker, "_OnSearchFocus"))
         Picker.search.OnEvent("LoseFocus", ObjBindMethod(Picker, "_OnSearchLoseFocus"))
+        ; X clear button, inside the Edit's right-edge padding (Edit ends at x440,
+        ; timeCtl starts at x450), and after the hint so it paints on top.
+        Picker.clearBtn := g.Add("Button", "x416 y11 w18 h20 Background323232 cD8D8D8", "X")
+        Picker.clearBtn.OnEvent("Click", ObjBindMethod(Picker, "_OnClearClick"))
+        Picker.clearBtn.Visible := false
 
         Picker.timeCtl := g.Add("ComboBox", "x450 y8 w140 Background323232 cD8D8D8", ["Any time", "Today", "Last 7 days", "Last 30 days"])
         Picker.timeCtl.Value := 1
@@ -308,6 +324,7 @@ class Picker {
 
         Picker.gui := g
         Picker._UpdateSearchHint()
+        Picker._UpdateClearBtn()
     }
 
     ; ---------------------------------------------------------------- filters
@@ -392,11 +409,30 @@ class Picker {
     static _OnSearchChanged(*) {
         ; Keep the empty-box hint in sync at once, not only after the timer.
         Picker._UpdateSearchHint()
+        Picker._UpdateClearBtn()
         ; Re-run the query shortly after typing stops, not on every keystroke.
         SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
     }
 
     static _ApplySearch() {
+        Picker._Refresh(true)
+    }
+
+    ; Show X only while there is a query. Keeps the button in sync without a
+    ; dependency on the focus state.
+    static _UpdateClearBtn() {
+        if (!Picker.clearBtn)
+            return
+        Picker.clearBtn.Visible := (Picker.search.Value != "")
+    }
+
+    ; Click on X: clear the query, drop the debounce and refresh now. Never
+    ; deletes a row and never moves the selection beyond what a refresh does.
+    static _OnClearClick(*) {
+        Picker.search.Value := ""
+        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        Picker._UpdateSearchHint()
+        Picker._UpdateClearBtn()
         Picker._Refresh(true)
     }
 
@@ -412,6 +448,10 @@ class Picker {
 
     ; $reset true reloads the first page; false appends the next page.
     static _Refresh(reset) {
+        ; A pending debounce can fire after the window is gone (close while a
+        ; search is still being typed): touching the controls then throws.
+        if !Picker.gui
+            return
         if (Picker.refreshing) {
             Picker.refreshPending := reset ? 1 : Picker.refreshPending
             return
@@ -866,6 +906,39 @@ class Picker {
             case 0x1B:   ; VK_ESCAPE
                 Picker._Dismiss()
         }
+        ; Type-anywhere-to-search: a printable key while the box is unfocused
+        ; focuses the box and feeds the character into it (same result as
+        ; typing one char into a focused box). No Ctrl/Alt, and the key must
+        ; not be double-delivered, so swallow it.
+        if (!inSearch && !GetKeyState("Ctrl", "P") && !GetKeyState("Alt", "P") && !GetKeyState("Shift", "P")) {
+            isPrint := (wParam >= 0x30 && wParam <= 0x39)
+                || (wParam >= 0x41 && wParam <= 0x5A)
+                || wParam = 0xBA || wParam = 0xBB || wParam = 0xBC
+                || wParam = 0xBD || wParam = 0xBE || wParam = 0xBF
+            if (isPrint) {
+                code := wParam
+                ; Letters are ASCII already (A-Z); digits pass through unchanged.
+                ; The OEM punctuation VKs are NOT ASCII (Chr(0xBD) is not "-"),
+                ; so map each to its US-layout unshifted character. The guard
+                ; above excludes Shift, so the unshifted form is the right one.
+                if (code >= 0x41 && code <= 0x5A)
+                    code += 32
+                else {
+                    switch wParam {
+                        case 0xBA: code := 0x3B   ; ;
+                        case 0xBB: code := 0x3D   ; =
+                        case 0xBC: code := 0x2C   ; ,
+                        case 0xBD: code := 0x2D   ; -
+                        case 0xBE: code := 0x2E   ; .
+                        case 0xBF: code := 0x2F   ; /
+                    }
+                }
+                Picker.search.Focus()
+                Picker.search.Value .= Chr(code)
+                Picker._OnSearchChanged()
+                return 1
+            }
+        }
         ; Swallow the keys this window owns while the focus is in the search box,
         ; so Enter cannot also activate a dialog default and Tab cannot move the
         ; caret out of the box behind the user's back.
@@ -984,6 +1057,10 @@ class Picker {
         Picker.timeCtl.Move(10 + searchW + gap, 8, comboW, 30)
         Picker.vagueCtl.Move(10 + searchW + gap + comboW + gap, 12, vagueW, 26)
         Picker.similarCtl.Move(10 + searchW + gap + comboW + gap + vagueW + gap, 12, simW, 26)
+        ; The X clear button sits in the Edit's right-edge padding (build-time
+        ; x416 = 10 + 430 - 24); follow the Edit so at the 760x440 minimum it
+        ; stays inside the box instead of landing on the Any-word checkbox.
+        Picker.clearBtn.Move(10 + searchW - 24, 11, 18, 20)
         ; Tab strip spans the width; the labels share it evenly.
         lblW := Floor((cw - 20) / Picker.tabLabels.Length)
         if (lblW < 60)
