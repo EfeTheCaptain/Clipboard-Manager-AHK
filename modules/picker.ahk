@@ -322,7 +322,7 @@ class Picker {
         lx := 10
         Loop Picker.tabs.Length {
             bg := (A_Index = 1) ? "465A7E" : "2E2E2E"
-            lbl := g.Add("Text", "x" lx " y46 w128 h30 Center +0x200 Background" bg " cD8D8D8", Picker.tabs[A_Index])
+            lbl := g.Add("Text", "x" lx " y46 w128 h30 Center +0x200 +0x4000 Background" bg " cD8D8D8", Picker.tabs[A_Index])
             lbl.OnEvent("Click", ObjBindMethod(Picker, "_OnLabelTabClick", A_Index))
             Picker.tabLabels.Push(lbl)
             lx += 130
@@ -615,7 +615,71 @@ class Picker {
             text := Picker.tabs[A_Index] . " (" . n . ")"
             Picker.tabLabels[A_Index].Value := text
         }
+        Picker._LayoutTabs()
         Picker._RestyleTabs()
+    }
+
+    ; Gives each tab label the width its own title needs, so a big count or a
+    ; narrow window clips nothing. Measurement uses the labels' real font
+    ; (WM_GETFONT), never an assumed size. Titles are not modified here.
+    static _LayoutTabs() {
+        if !Picker.tabLabels.Length
+            return
+        Picker.gui.GetClientPos(, , &cw, &ch)
+        if (cw < 100)
+            return
+        n := Picker.tabLabels.Length
+        gap := 2
+        first := Picker.tabLabels[1]
+        hf := DllCall("user32\SendMessageW", "Ptr", first.Hwnd, "UInt", 0x31, "Ptr", 0, "Ptr", 0)
+        hdc := DllCall("user32\GetDC", "Ptr", first.Hwnd)
+        prev := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", hf)
+        need := []
+        total := 0
+        Loop n {
+            lbl := Picker.tabLabels[A_Index]
+            szb := Buffer(8, 0)
+            tw := 0
+            DllCall("gdi32\GetTextExtentPoint32W", "Ptr", hdc, "Ptr", StrPtr(lbl.Value), "Int", StrLen(lbl.Value), "Ptr", szb)
+            tw := NumGet(szb, 0, "Int")
+            w := tw + 14
+            if (w < 48)
+                w := 48
+            need.Push(w)
+            total += w
+        }
+        DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", prev)
+        DllCall("user32\ReleaseDC", "Ptr", first.Hwnd, "Ptr", hdc)
+        room := (cw - 20) - (n - 1) * gap
+        if (total > room) {
+            ; Shrink proportionally. Floor() keeps every width at or below its
+            ; share of the room, so the row can never pass the client's right
+            ; edge; under extreme crowding the ellipsis style is the only
+            ; visible effect - the label text itself is never modified.
+            k := room / total
+            sum := 0
+            Loop n {
+                w := Floor(need[A_Index] * k)
+                if (w < 1)
+                    w := 1
+                need[A_Index] := w
+                sum += w
+            }
+            ; Last resort for a client too small for any proportional share:
+            ; an even split always fits.
+            if (sum > room) {
+                w := Floor(room / n)
+                if (w < 1)
+                    w := 1
+                Loop n
+                    need[A_Index] := w
+            }
+        }
+        lx := 10
+        Loop n {
+            Picker.tabLabels[A_Index].Move(lx, 46, need[A_Index], 30)
+            lx += need[A_Index] + gap
+        }
     }
 
     ; --------------------------------------------------------------- previews
@@ -1150,15 +1214,9 @@ class Picker {
         ; x416 = 10 + 430 - 24); follow the Edit so at the 760x440 minimum it
         ; stays inside the box instead of landing on the Any-word checkbox.
         Picker.clearBtn.Move(10 + searchW - 24, 11, 18, 20)
-        ; Tab strip spans the width; the labels share it evenly.
-        lblW := Floor((cw - 20) / Picker.tabLabels.Length)
-        if (lblW < 60)
-            lblW := 60
-        lx := 10
-        Loop Picker.tabLabels.Length {
-            Picker.tabLabels[A_Index].Move(lx, 46, lblW, 30)
-            lx += lblW + 2
-        }
+        ; Tab strip: every label gets the width its own title needs, so counts
+        ; and narrow widths clip nothing (see _LayoutTabs).
+        Picker._LayoutTabs()
         bodyTop := 80
         bodyH := ch - bodyTop - 34
         if (bodyH < 120)
