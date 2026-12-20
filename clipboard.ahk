@@ -297,7 +297,7 @@ uiUnlocked := true
 
 ShowWindow(*) {
     if Picker.gui
-        Picker.gui.Hide()
+        Picker.Hide()
     global uiUnlocked
     if (usingVault && !uiUnlocked) {
         pin := AskPin(false)

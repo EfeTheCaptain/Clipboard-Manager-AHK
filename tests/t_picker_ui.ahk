@@ -422,8 +422,131 @@ Picker._OnKeyDown(0x41, 0, 0x100, 0)
 Check("M-PH3 printable key while hidden changes nothing", Picker.search.Value, vBefore)
 CheckTrue("M-PH3 printable key while hidden leaves focus out of the search box", !Picker._FocusIsSearch())
 
-; ------------------------------------------------------------------- cleanup
+; -------------------------------------------------- 10. search reset paths (M-SR1)
+; ---- helper: arm a distinguishable query/hint/X plus a pending debounce
+ArmResetQuery() {
+    Picker.search.Value := "abc"
+    Picker.searchHint.Visible := false
+    Picker.clearBtn.Visible := true
+    SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
+}
+CheckResetPath(name) {
+    Check(name " clears search.Value", Picker.search.Value, "")
+    Check(name " shows hint", Picker.searchHint.Visible, true)
+    Check(name " hides X", Picker.clearBtn.Visible, false)
+    Sleep(250)
+    Check(name " debounce quiescent after 250 ms", Picker.search.Value, "")
+}
+
+ArmResetQuery()
+Picker._Dismiss(false)
+CheckResetPath("M-SR1 _Dismiss(false)")
+ArmResetQuery()
+Picker._Dismiss(true)
+CheckResetPath("M-SR1 _Dismiss(true)")
+; (d) LockNow guards on an already-visible window and this lane never shows one,
+; so a real LockNow call is a documented no-op; its reset runs through the
+; shared Picker.Hide() (delegation asserted from source) and the reset itself
+; is exercised on the shared state below.
+ArmResetQuery()
+locked := Picker.LockNow()
+Check("M-SR1 LockNow hidden-guard no-op", locked, false)
+lockPos := InStr(src, "static LockNow(")
+lockHideCall := InStr(src, "Picker.Hide()", false, lockPos)
+CheckTrue("M-SR1 LockNow delegates to Hide (source)", lockPos > 0 && lockHideCall > lockPos)
+SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+Picker._ResetSearchState()
+CheckResetPath("M-SR1 LockNow state reset")
+
+; Reset must preserve active tab, time filter, and mode checkbox.
+Picker.SelectTab(4)
+Picker.timeCtl.Value := 3
+Picker._OnFilterChanged()
+Picker.vagueCtl.Value := 1
+Picker._OnVagueChanged()
+filterKind := Picker.kind
+filterSince := Picker.sinceUs
+filterVague := Picker.vagueCtl.Value
+ArmResetQuery()
+Picker._Dismiss(false)
+CheckResetPath("M-SR1 filter-preserving dismissal")
+Check("M-SR1 dismissal preserves kind", Picker.kind, filterKind)
+Check("M-SR1 dismissal preserves sinceUs", Picker.sinceUs, filterSince)
+Check("M-SR1 dismissal preserves vagueCtl", Picker.vagueCtl.Value, filterVague)
+
+; (c) pick an existing row; the callback must see id, typed query (reset runs
+; after the callback) and the hidden window, and the reset must not touch rows.
+Picker.prevHwnd := 0
+; The filter block above left the Code tab, a 7-day window and vague mode
+; on; restore the lane defaults (All tab, Any time, vague off) so the pick
+; target is actually listed - otherwise FindRowText returns 0 and every
+; check below passes vacuously against a non-existent row.
+Picker.SelectTab(1)
+Picker.timeCtl.Value := 1
+Picker._OnFilterChanged()
+Picker.vagueCtl.Value := 0
+Picker._OnVagueChanged()
+pickRow := FindRowText(Picker.lv, "alpha preview first card")
+CheckTrue("M-SR1 pick target row exists", pickRow > 0)
+Picker._SelectRow(pickRow)
+idWant := (pickRow && pickRow <= Picker.rows.Length) ? Picker.rows[pickRow] : 0
+selBefore := Picker._SelectedRow()
+rowsBefore := Picker.rows.Length
+pickedId := 0
+pickedQuery := ""
+pickedVisible := true
+RecordPick(id, focus) {
+    global pickedId, pickedQuery, pickedVisible
+    pickedId := id
+    pickedQuery := Picker.search.Value
+    pickedVisible := DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
+}
+Picker.onPick := RecordPick
+ArmResetQuery()
+Picker._OnPick()
+Check("M-SR1 _OnPick callback id", pickedId, idWant)
+Check("M-SR1 _OnPick row count unchanged", Picker.rows.Length, rowsBefore)
+Check("M-SR1 _OnPick selection unchanged", Picker._SelectedRow(), selBefore)
+Check("M-SR1 _OnPick callback sees query", pickedQuery, "abc")
+Check("M-SR1 _OnPick callback sees hidden gui", pickedVisible, 0)
+Check("M-SR1 _OnPick clears query after callback", Picker.search.Value, "")
+Check("M-SR1 _OnPick retains rows", Picker.lv.GetCount(), Picker.rows.Length)
+Check("M-SR1 _OnPick retains selection", Picker._SelectedRow(), pickRow)
+Sleep(250)
+Check("M-SR1 _OnPick debounce quiescent", Picker.search.Value, "")
+Picker.onPick := 0
+
+; (f) re-open while the old window still exists: clipboard.ahk ShowWindow hides
+; it, but this lane never shows it, so Picker.Hide() is driven directly and the
+; clipboard wiring is source-checked instead.
+Picker.Hide()
+CheckResetPath("M-SR1 Hide")
+; Open must reset before its refresh so the refresh reads the cleared query.
+openPos := InStr(src, "Picker._ResetSearchState()")
+refreshPos := InStr(src, "Picker._Refresh(true)", false, openPos)
+CheckTrue("M-SR1 Open resets before refresh", openPos > 0 && refreshPos > openPos)
+clipSrc := FileRead(A_ScriptDir . "\\..\\clipboard.ahk")
+CheckTrue("M-SR1 ShowWindow calls Picker.Hide", InStr(clipSrc, "Picker.Hide()") > 0)
+resetCalls := 0
+scanPos := 1
+while (scanPos := InStr(src, "Picker._ResetSearchState()", false, scanPos)) {
+    resetCalls += 1
+    scanPos += StrLen("Picker._ResetSearchState()")
+}
+Check("M-SR1 _ResetSearchState call-site count", resetCalls, 5)
+
+; (e) shutdown Close destroys the window: the reset runs inside Close BEFORE the
+; controls are gone, so it is asserted from source order; the runtime part proves
+; a pending debounce cannot fire against the destroyed controls (this lane's
+; ONERROR handler exits on any stray access, so reaching the check below IS the
+; survival proof). No rebuild is needed: nothing after this touches the gui.
+ArmResetQuery()
 Picker.Close()
+Sleep(250)
+closePos := InStr(src, "static Close(")
+closeReset := InStr(src, "Picker._ResetSearchState()", false, closePos)
+closeDestroy := InStr(src, "ImageList_Destroy", false, closePos)
+CheckTrue("M-SR1_Close_resets_before_destroy (source)", closePos > 0 && closeReset > closePos && closeDestroy > closeReset)
 SQLiteTest.Close()
 if (g_fail == 0) {
     for f in [g_db, g_db "-wal", g_db "-shm"]

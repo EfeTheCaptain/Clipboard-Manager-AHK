@@ -92,6 +92,10 @@ class Picker {
         Picker.prevHwnd := DllCall("user32.dll\GetForegroundWindow", "Ptr")
         t0 := QPC.Now()
         Picker._Build()
+        ; Every session starts with an empty box, whatever happened to the last
+        ; one (hide-then-reopen through the hotkey never rebuilds the window,
+        ; so clearing on the way out is not enough on its own).
+        Picker._ResetSearchState()
         Picker._Refresh(true)
         Picker.gui.Show("w1060 h620")
         Picker._StartFocusWatch()
@@ -147,11 +151,10 @@ class Picker {
             return false
         if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
             return false
-        ; Stop watching before hiding: a dismissal of this kind must not then be
-        ; mistaken for a click outside, and the watcher would only see a window it
-        ; has already put away.
-        Picker._StopFocusWatch()
-        Picker.gui.Hide()
+        ; Hide() stops the watcher, cancels a pending search debounce and resets
+        ; the search state before hiding; a lock dismissal must not then be
+        ; mistaken for a click outside by the watcher.
+        Picker.Hide()
         if Picker.onLock
             Picker.onLock.Call()
         return true
@@ -170,6 +173,10 @@ class Picker {
         ; here so nothing fires against controls Destroy() is about to remove.
         SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
         Picker._StopFocusWatch()
+        ; Leave no query behind even if the controls are about to be destroyed:
+        ; a rebuilt window must not inherit a stale box, hint, or X state.
+        if Picker.gui
+            Picker._ResetSearchState()
         if Picker.gui {
             if (Picker.thumbIL) {
                 DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.thumbIL)
@@ -738,11 +745,29 @@ class Picker {
         ; handing focus to the paste target would read as a click outside and run a
         ; second dismissal behind the callback.
         Picker._StopFocusWatch()
+        ; Cancel a pending search debounce before hiding: a stray _ApplySearch
+        ; must not fire during the paste callback below.
+        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
         Picker.gui.Hide()
         focus := Picker._RestoreFocus()
         if Picker.onPick {
             Picker.onPick.Call(id, focus)
         }
+        ; SPEC 11.9 item 5 order: the reset runs LAST, after the callback, so the
+        ; callback still sees the query as it was typed. The id was captured
+        ; above, so nothing here can alter the pick.
+        Picker._ResetSearchState()
+    }
+
+    ; Hides the window the way the ShowWindow hotkey path does: stop the watcher,
+    ; cancel a pending search debounce, reset the search state, then hide. Every
+    ; hide path cancels the debounce and resets, so a hide-then-reopen through the
+    ; hotkey (which never rebuilds the window) can never inherit a stale query.
+    static Hide() {
+        Picker._StopFocusWatch()
+        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        Picker._ResetSearchState()
+        Picker.gui.Hide()
     }
 
     ; Every way of putting the window away ends up here: Escape, the close event,
@@ -756,6 +781,12 @@ class Picker {
     ; focus back would undo that choice.
     static _Dismiss(restoreFocus := true) {
         Picker._StopFocusWatch()
+        ; A keystroke inside the 180 ms debounce window would otherwise fire
+        ; _ApplySearch right after dismissal, running a full refresh against
+        ; hidden controls. Close() and _OnClearClick already cancel it; every
+        ; hide path must.
+        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        Picker._ResetSearchState()
         Picker.gui.Hide()
         if restoreFocus
             Picker._RestoreFocus()
@@ -960,6 +991,22 @@ class Picker {
 
     static _UpdateSearchHint() {
         Picker.searchHint.Visible := (Picker.search.Value = "" && !Picker._FocusIsSearch())
+    }
+
+    ; Puts the search box back the way the owner left it: query gone, placeholder
+    ; hint showing, X hidden. Called on every way the window goes away (hide,
+    ; dismissal, lock, pick, close) and again at open, so no session inherits a
+    ; stale query. Tab, time filter and the vague/similar toggles are NOT touched:
+    ; the owner asked only for the search text to clear. Safe before any controls
+    ; exist (guard below) and cheap enough to call twice in one path.
+    static _ResetSearchState() {
+        if (!Picker.search)
+            return
+        Picker.search.Value := ""
+        if Picker.searchHint
+            Picker.searchHint.Visible := true
+        if Picker.clearBtn
+            Picker.clearBtn.Visible := false
     }
 
     ; ------------------------------------------------------- giving focus back
