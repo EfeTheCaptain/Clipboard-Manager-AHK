@@ -172,7 +172,19 @@ class SecureStore {
     ; --------------------------------------------------------------- saving
     static MarkDirty() {
         SecureStore.dirty := true
-        SetTimer(ObjBindMethod(SecureStore, "_DebouncedSave"), -SecureStore.debounceMs)
+        SetTimer(SecureStore._DebouncedSaveTimer(), -SecureStore.debounceMs)
+    }
+
+    ; One stored bound _DebouncedSave timer object: SetTimer matches timers by
+    ; object identity and every ObjBindMethod call creates a new object, so
+    ; Close()'s fresh-instance cancel never stopped an armed debounce (same
+    ; proven pattern as Picker._SearchTimer, probed 2026-12-20). Sharing one
+    ; object also makes MarkDirty a true debounce: re-arming resets the wait.
+    static _debouncedSaveFn := 0
+    static _DebouncedSaveTimer() {
+        if (!SecureStore._debouncedSaveFn)
+            SecureStore._debouncedSaveFn := ObjBindMethod(SecureStore, "_DebouncedSave")
+        return SecureStore._debouncedSaveFn
     }
 
     static _DebouncedSave() {
@@ -326,7 +338,7 @@ class SecureStore {
     }
 
     static Close(save := true) {
-        SetTimer(ObjBindMethod(SecureStore, "_DebouncedSave"), 0)
+        SetTimer(SecureStore._DebouncedSaveTimer(), 0)
         if !SecureStore.session
             return
         if save && SecureStore.dirty

@@ -115,11 +115,23 @@ class Picker {
     ; A 2 second tick, not a timer set to the threshold: the threshold can be
     ; changed from settings while the window is open, and a fixed timer would have
     ; to be cancelled and restarted on every change.
+    ; One stored bound _CheckIdle timer object, same identity rule as
+    ; _SearchTimer(): SetTimer matches timers by object identity and every
+    ; ObjBindMethod call creates a new object, so a fresh-instance cancel
+    ; never stopped the armed tick (probed 2026-12-20). The dead cancel let
+    ; the 2 s tick survive Close and re-arm another one on every Open.
+    static _idleCheckFn := 0
+    static _IdleTimer() {
+        if (!Picker._idleCheckFn)
+            Picker._idleCheckFn := ObjBindMethod(Picker, "_CheckIdle")
+        return Picker._idleCheckFn
+    }
+
     static _ArmLockTimer() {
         if (Picker.lockMinutes > 0)
-            SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 2000)
+            SetTimer(Picker._IdleTimer(), 2000)
         else
-            SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 0)
+            SetTimer(Picker._IdleTimer(), 0)
     }
 
     static _CheckIdle() {
@@ -167,11 +179,11 @@ class Picker {
     }
 
     static Close() {
-        SetTimer(ObjBindMethod(Picker, "_CheckIdle"), 0)
+        SetTimer(Picker._IdleTimer(), 0)
         ; A close can land while the search debounce is still pending (type,
         ; then close within the 180 ms window). Cancel it and the focus watch
         ; here so nothing fires against controls Destroy() is about to remove.
-        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        SetTimer(Picker._SearchTimer(), 0)
         Picker._StopFocusWatch()
         ; Leave no query behind even if the controls are about to be destroyed:
         ; a rebuilt window must not inherit a stale box, hint, or X state.
@@ -418,7 +430,20 @@ class Picker {
         Picker._UpdateSearchHint()
         Picker._UpdateClearBtn()
         ; Re-run the query shortly after typing stops, not on every keystroke.
-        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
+        SetTimer(Picker._SearchTimer(), -180)
+    }
+
+    ; The single bound _ApplySearch timer object. SetTimer identifies a timer by
+    ; object identity, and every ObjBindMethod call creates a new object, so
+    ; arming with one fresh binding and cancelling with another never matches
+    ; (probed 2026-12-20: stray _ApplySearch fires survived every dismissal).
+    ; One stored instance makes the debounce real; every arm/cancel site must
+    ; go through _SearchTimer().
+    static _applySearchFn := 0
+    static _SearchTimer() {
+        if (!Picker._applySearchFn)
+            Picker._applySearchFn := ObjBindMethod(Picker, "_ApplySearch")
+        return Picker._applySearchFn
     }
 
     static _ApplySearch() {
@@ -437,7 +462,7 @@ class Picker {
     ; deletes a row and never moves the selection beyond what a refresh does.
     static _OnClearClick(*) {
         Picker.search.Value := ""
-        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        SetTimer(Picker._SearchTimer(), 0)
         Picker._UpdateSearchHint()
         Picker._UpdateClearBtn()
         Picker._Refresh(true)
@@ -451,10 +476,16 @@ class Picker {
     ; follow-up run rather than dropped, so the newest filter always wins.
     static refreshing := false
     static refreshPending := 0
+    ; Test seam (M-SR1 / ROADMAP 24): counts every entry into _Refresh, so a
+    ; headless lane can assert no stray debounce fired after a dismissal.
+    static refreshCount := 0
     static switching := false
 
     ; $reset true reloads the first page; false appends the next page.
     static _Refresh(reset) {
+        ; Count every entry, including guard-returns: a stray _ApplySearch that
+        ; fires after a dismissal must stay visible even once the gui is gone.
+        Picker.refreshCount++
         ; A pending debounce can fire after the window is gone (close while a
         ; search is still being typed): touching the controls then throws.
         if !Picker.gui
@@ -747,7 +778,7 @@ class Picker {
         Picker._StopFocusWatch()
         ; Cancel a pending search debounce before hiding: a stray _ApplySearch
         ; must not fire during the paste callback below.
-        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        SetTimer(Picker._SearchTimer(), 0)
         Picker.gui.Hide()
         focus := Picker._RestoreFocus()
         if Picker.onPick {
@@ -765,7 +796,7 @@ class Picker {
     ; hotkey (which never rebuilds the window) can never inherit a stale query.
     static Hide() {
         Picker._StopFocusWatch()
-        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        SetTimer(Picker._SearchTimer(), 0)
         Picker._ResetSearchState()
         Picker.gui.Hide()
     }
@@ -785,7 +816,7 @@ class Picker {
         ; _ApplySearch right after dismissal, running a full refresh against
         ; hidden controls. Close() and _OnClearClick already cancel it; every
         ; hide path must.
-        SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+        SetTimer(Picker._SearchTimer(), 0)
         Picker._ResetSearchState()
         Picker.gui.Hide()
         if restoreFocus
@@ -795,12 +826,23 @@ class Picker {
     ; A borderless window has no caption to click, so it is put away the way a menu
     ; is: when something else takes the foreground. Checked on a timer rather than
     ; by a hook, because a hook would see every keystroke in every application.
+    ; Same stored-instance rule as _SearchTimer/_IdleTimer: the 200 ms focus
+    ; poll is armed on every Open and "stopped" on dismiss/Close, and a
+    ; fresh ObjBindMethod cancel never matched, so the poll survived every
+    ; dismissal and accumulated one more timer per Open (probed 2026-12-20).
+    static _focusLostFn := 0
+    static _FocusLostTimer() {
+        if (!Picker._focusLostFn)
+            Picker._focusLostFn := ObjBindMethod(Picker, "_CheckFocusLost")
+        return Picker._focusLostFn
+    }
+
     static _StartFocusWatch() {
-        SetTimer(ObjBindMethod(Picker, "_CheckFocusLost"), 200)
+        SetTimer(Picker._FocusLostTimer(), 200)
     }
 
     static _StopFocusWatch() {
-        SetTimer(ObjBindMethod(Picker, "_CheckFocusLost"), 0)
+        SetTimer(Picker._FocusLostTimer(), 0)
     }
 
     static _CheckFocusLost() {

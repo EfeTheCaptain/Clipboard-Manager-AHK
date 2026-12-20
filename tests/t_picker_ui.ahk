@@ -425,17 +425,24 @@ CheckTrue("M-PH3 printable key while hidden leaves focus out of the search box",
 ; -------------------------------------------------- 10. search reset paths (M-SR1)
 ; ---- helper: arm a distinguishable query/hint/X plus a pending debounce
 ArmResetQuery() {
+    global g_rcArm
     Picker.search.Value := "abc"
     Picker.searchHint.Visible := false
     Picker.clearBtn.Visible := true
-    SetTimer(ObjBindMethod(Picker, "_ApplySearch"), -180)
+    SetTimer(Picker._SearchTimer(), -180)
+    ; Snapshot the refresh counter AFTER arming: CheckResetPath asserts it is
+    ; unchanged after the dismissal + 250 ms, proving no queued _ApplySearch
+    ; fired (ROADMAP 24 M-SR1: "the refresh counter did not change").
+    g_rcArm := Picker.refreshCount
 }
 CheckResetPath(name) {
+    global g_rcArm
     Check(name " clears search.Value", Picker.search.Value, "")
     Check(name " shows hint", Picker.searchHint.Visible, true)
     Check(name " hides X", Picker.clearBtn.Visible, false)
     Sleep(250)
     Check(name " debounce quiescent after 250 ms", Picker.search.Value, "")
+    Check(name " no stray refresh (counter)", Picker.refreshCount, g_rcArm)
 }
 
 ArmResetQuery()
@@ -454,7 +461,7 @@ Check("M-SR1 LockNow hidden-guard no-op", locked, false)
 lockPos := InStr(src, "static LockNow(")
 lockHideCall := InStr(src, "Picker.Hide()", false, lockPos)
 CheckTrue("M-SR1 LockNow delegates to Hide (source)", lockPos > 0 && lockHideCall > lockPos)
-SetTimer(ObjBindMethod(Picker, "_ApplySearch"), 0)
+SetTimer(Picker._SearchTimer(), 0)
 Picker._ResetSearchState()
 CheckResetPath("M-SR1 LockNow state reset")
 
@@ -514,11 +521,13 @@ Check("M-SR1 _OnPick retains rows", Picker.lv.GetCount(), Picker.rows.Length)
 Check("M-SR1 _OnPick retains selection", Picker._SelectedRow(), pickRow)
 Sleep(250)
 Check("M-SR1 _OnPick debounce quiescent", Picker.search.Value, "")
+Check("M-SR1 _OnPick no stray refresh (counter)", Picker.refreshCount, g_rcArm)
 Picker.onPick := 0
 
 ; (f) re-open while the old window still exists: clipboard.ahk ShowWindow hides
 ; it, but this lane never shows it, so Picker.Hide() is driven directly and the
 ; clipboard wiring is source-checked instead.
+ArmResetQuery()
 Picker.Hide()
 CheckResetPath("M-SR1 Hide")
 ; Open must reset before its refresh so the refresh reads the cleared query.
@@ -541,8 +550,10 @@ Check("M-SR1 _ResetSearchState call-site count", resetCalls, 5)
 ; ONERROR handler exits on any stray access, so reaching the check below IS the
 ; survival proof). No rebuild is needed: nothing after this touches the gui.
 ArmResetQuery()
+rcBeforeClose := Picker.refreshCount
 Picker.Close()
 Sleep(250)
+Check("M-SR1_Close_no_stray_refresh", Picker.refreshCount, rcBeforeClose)
 closePos := InStr(src, "static Close(")
 closeReset := InStr(src, "Picker._ResetSearchState()", false, closePos)
 closeDestroy := InStr(src, "ImageList_Destroy", false, closePos)
