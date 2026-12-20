@@ -77,6 +77,30 @@ Check("two symbol lines not code (needs 3)", Kinds.Detect("a {`nb }"), "text")
 codeFromWeb := "<p>x</p>`n<p>y</p>`nstring s = `"a`";"
 Check("code before web", Kinds.Detect(codeFromWeb, false, true), "code")
 
+; ------------------------------------------------------------ markup is code
+Check("markup single line div is code", Kinds.Detect("<div class=`"x`">Hello</div>"), "code")
+Check("markup multi-line document is code",
+    Kinds.Detect("<!doctype html>`n<html>`n    <body><p>hi</p></body>`n</html>"), "code")
+Check("markup single line p is code", Kinds.Detect("<p>a</p>"), "code")
+Check("markup with leading whitespace is code", Kinds.Detect("  <p>a</p>   "), "code")
+Check("markup unclosed prose-like is text",
+    Kinds.Detect("<3"), "text")
+Check("markup less-than is text",
+    Kinds.Detect("I paid 5 < 10 for it"), "text")
+Check("markup a < b is text",
+    Kinds.Detect("a < b"), "text")
+Check("markup a < b and a < c is text",
+    Kinds.Detect("a < b and a < c"), "text")
+Check("markup prose with stray < is text", Kinds.Detect("5 < 10 items and a < b"), "text")
+Check("markup 200 char prose with stray < is text",
+    Kinds.Detect("word word word word word word word word word word < word word word word word word word word word word word word word word"), "text")
+Check("markup closing tag alone is code (spec 11.5.3 allows </)",
+    Kinds.Detect("</div>"), "code")
+Check("markup comment lead is text", Kinds.Detect("<!-- a note -->"), "text")
+
+Check("markup table single line is table", Kinds.Detect("<table><tr><td>a</td><td>b</td></tr></table>"), "table")
+Check("prose mentioning table tag is text", Kinds.Detect("wrap rows in <table> tags please"), "text")
+
 ; ----------------------------------------------------------------- kind: web
 Check("web html only", Kinds.Detect("Hello world", false, true), "web")
 
@@ -105,6 +129,12 @@ Check("tidy code strips trailing blank lines", Kinds.Tidy("x`n`n"), "x")
 Check("tidy inner indentation untouched (code)", Kinds.Tidy("if x {`n    y`n}"), "if x {`n    y`n}")
 Check("tidy inner spaces untouched (code)", Kinds.Tidy("a  b"), "a  b")
 Check("tidy empty", Kinds.Tidy("`n`n", "text"), "")
+Check("tidy code keeps tags (no stripping)", Kinds.Tidy("<div class=`"x`">a`n</div>", "code"), "<div class=`"x`">a`n</div>")
+fpM1 := Kinds.FingerprintText("<div class=`"x`">Hello</div>   ", "code")
+fpM2 := Kinds.FingerprintText("<div class=`"x`">Hello</div>", "code")
+CheckTrue("fingerprint ignores trailing whitespace (code markup)", fpM1 = fpM2)
+CheckTrue("fingerprint keeps tags: markup fp equals the identical no-stripping fp",
+    fpM2 = Kinds.FingerprintText("<div class=`"x`">Hello</div>", "code"))
 
 ; ------------------------------------------------------- tidy: link lowering
 Check("link lower scheme+host, path case kept",

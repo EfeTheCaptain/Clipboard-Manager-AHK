@@ -30,6 +30,8 @@ class Kinds {
             return "link"             ; 3. one line, scheme/www., no spaces
         if Kinds._LooksLikeCode(text)
             return "code"             ; 4. 3+ lines plus indentation or code symbols
+        if Kinds._LooksLikeMarkup(text)
+            return "code"             ; 5. markup-only, single line or many (SPEC 11.5.2)
         if hasHtml
             return "web"              ; 5. HTML present and nothing above matched
         if Kinds._LooksLikeList(text)
@@ -207,6 +209,9 @@ class Kinds {
     static _LooksLikeTable(text, hasHtml) {
         if hasHtml && InStr(StrLower(text), "<table")
             return true
+        ; SPEC 11.5 item 5: raw single-line markup containing <table is a table.
+        if !hasHtml && InStr(StrLower(text), "<table") && Kinds._LooksLikeMarkup(text)
+            return true
         lines := Kinds._Lines(text)
         tabs := -1
         n := 0
@@ -256,6 +261,27 @@ class Kinds {
         for _, line in lines
             if (StrLen(RTrim(line, " `t")) > 80)
                 return false
+        return true
+    }
+
+    ; SPEC 11.5.3, verbatim: markup-only text is code whether it is one line or
+    ; many. True iff on trimmed text: length >= 3, first char "<", last ">", the
+    ; first tag matches ^<\s*/?\s*[A-Za-z][A-Za-z0-9:-]*, and there is a ">"
+    ; inside the first 4096 chars (an unbroken "<" with no closing bracket is
+    ; prose, not markup). Tags are never stripped and this only classifies.
+    static _LooksLikeMarkup(text) {
+        t := Trim(text)
+        if (StrLen(t) < 3)
+            return false
+        if (SubStr(t, 1, 1) != "<" || SubStr(t, StrLen(t), 1) != ">")
+            return false
+        p := InStr(t, ">")
+        if (p = 0)
+            return false
+        if (p > 4096)
+            return false
+        if !RegExMatch(SubStr(t, 1, p), "i)^<\s*/?\s*[A-Za-z][A-Za-z0-9:-]*")
+            return false
         return true
     }
 }

@@ -187,7 +187,9 @@ r4 := CaptureProductText("<table><tr><td>synthetic table fragment one</td></tr><
 CheckTrue("an html-flagged synthetic card is inserted", r4.id > 0)
 Check("the html flag labels a table fragment a table", r4.kind, "table")
 r5 := CaptureProductText("<table><tr><td>synthetic table fragment two</td></tr></table>")
-Check("without flags a table fragment stays text", r5.kind, "text")
+; SPEC 11.5 item 5: single-line markup containing <table is a table, with or
+; without the html flag. The pre-slice expectation (text) predates that rule.
+Check("without flags a markup table fragment is table", r5.kind, "table")
 
 ; Remove the three flag-test cards so the pre-existing counts below still
 ; describe only the capture fixtures.
