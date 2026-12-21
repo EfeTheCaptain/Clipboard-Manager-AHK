@@ -306,13 +306,13 @@ class Picker {
 
         ; An Edit control in AHK v2 is always multiline; there is no
         ; "Multiline" option, and passing one is an "Invalid option" error.
-        ; +Wrap is what makes a long line readable: the control breaks it at the
-        ; visible width and re-breaks it when the window is resized, and vscroll
-        ; reaches the lines that fall below. Wrapping is the control's own layout,
-        ; so the text handed to the control is never rewritten - hard line breaks
-        ; survive, and the stored and pasted bytes are untouched.
-        Picker.preview := g.Add("Edit", "x680 y80 w370 h420 ReadOnly +Wrap vscroll Background323232 cD8D8D8", "")
-        Picker.preview.SetFont("s15 cD8D8D8", "Segoe UI")
+        ; The preview is a monospace, non-wrapping pane: diagrams and code keep
+        ; their columns only when every glyph has the same advance and long lines
+        ; scroll instead of re-breaking. -Wrap turns word wrapping off (which also
+        ; sets ES_AUTOHSCROLL) and +HScroll adds the horizontal scrollbar; the
+        ; control never rewrites the text, so stored and pasted bytes are untouched.
+        Picker.preview := g.Add("Edit", "x680 y80 w370 h420 ReadOnly -Wrap +HScroll vscroll Background323232 cD8D8D8", "")
+        Picker.preview.SetFont("s10 cD8D8D8", "Consolas")
         ; The image preview is a Picture control created lazily on the first
         ; image selection (in _OnFocus); it shares this pane with the Edit above.
 
