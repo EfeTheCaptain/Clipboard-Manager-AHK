@@ -1,4 +1,4 @@
-﻿; modules/picker.ahk
+; modules/picker.ahk
 ; The history window: tabs with counts, a search box, one page of rows, a
 ; preview pane, and a time filter.
 ;
@@ -58,8 +58,7 @@ class Picker {
     static kind := "all"
     static sinceUs := 0
     static vague := false
-    static similar := false
-    static similarCtl := 0
+    static similar := true
     static loaded := 0         ; rows currently in the control
     static total := 0          ; rows matching the current filter
     static searchTimer := 0
@@ -98,6 +97,11 @@ class Picker {
         Picker._ResetSearchState()
         Picker._Refresh(true)
         Picker.gui.Show("w1060 h620")
+        ; The tab strip cannot be laid out before Show(): a window that was never
+        ; shown reports a 0x0 client area, so the strip would keep its build-time
+        ; geometry on the first paint.
+        Picker._LayoutTabs()
+        Picker._PlaceOnCursorMonitor()
         Picker._StartFocusWatch()
         ; Re-evaluate and force the hint after its parent is first shown.
         Picker._UpdateSearchHint()
@@ -255,13 +259,10 @@ class Picker {
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
-        ; Off = exact keyword search (every word must match); on = any-word search
-        ; (any word suffices, best matches first). Session-only state, default off.
+        ; Unchecked = typo/suffix-tolerant search (the default); checked = any-word
+        ; search (any word suffices, best matches first). Session-only state.
         Picker.vagueCtl := g.Add("Checkbox", "x600 y12 w160 h26 cD8D8D8", "Any-word search")
         Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
-
-        Picker.similarCtl := g.Add("Checkbox", "x770 y12 w250 h26 cD8D8D8", "Typo/suffix-tolerant search")
-        Picker.similarCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnSimilarChanged"))
 
         ; The list and the preview belong to the window, not to a tab page.
         ; They are created BEFORE the tab control so that no later control is
@@ -368,6 +369,45 @@ class Picker {
         return Picker.tabIdx
     }
 
+    ; Places the window on the monitor that holds the mouse pointer, centred in
+    ; that monitor's usable area (taskbar excluded). Monitors may sit at negative
+    ; coordinates and may be smaller than the window, so the clamp keeps the whole
+    ; window reachable. Called on every open, not only the first.
+    static _PlaceOnCursorMonitor() {
+        pt := Buffer(8, 0)
+        if !DllCall("user32\GetCursorPos", "Ptr", pt)
+            return
+        packed := NumGet(pt, 0, "UInt") | (NumGet(pt, 4, "Int") << 32)
+        hmon := DllCall("user32\MonitorFromPoint", "Int64", packed, "UInt", 2, "Ptr")
+        if !hmon
+            return
+        ; MONITORINFOEXW: cbSize(0) rcMonitor(4..19) rcWork(20..35) dwFlags(36)
+        mi := Buffer(104, 0)
+        NumPut("UInt", 104, mi, 0)
+        if !DllCall("user32\GetMonitorInfoW", "Ptr", hmon, "Ptr", mi)
+            return
+        wl := NumGet(mi, 20, "Int"), wt := NumGet(mi, 24, "Int")
+        wr := NumGet(mi, 28, "Int"), wb := NumGet(mi, 32, "Int")
+        ww := wr - wl, wh := wb - wt
+        Picker.gui.GetPos(, , &gw, &gh)
+        x := wl + Integer((ww - gw) / 2)
+        y := wt + Integer((wh - gh) / 2)
+        ; Pin the top-left first, then pull the bottom-right back in only if the
+        ; window actually fits the work area. Clamping both sides unconditionally
+        ; pushes the top edge off-screen on a monitor smaller than the window.
+        if (x < wl)
+            x := wl
+        if (y < wt)
+            y := wt
+        if (gw <= ww && x + gw > wr)
+            x := wr - gw
+        if (gh <= wh && y + gh > wb)
+            y := wb - gh
+        ; Gui coordinates are in the script's DPI space and Move() takes the same
+        ; space the Gui was built in, so no manual scaling is applied here.
+        Picker.gui.Move(x, y)
+    }
+
     static _RestyleTabs() {
         if !Picker.tabLabels.Length
             return
@@ -407,21 +447,9 @@ class Picker {
     ; checked and 0 when unchecked, so compare explicitly.
     static _OnVagueChanged(*) {
         Picker.vague := (Picker.vagueCtl.Value = 1)
-        if (Picker.vague) {
-            Picker.similar := false
-            if (Picker.similarCtl)
-                Picker.similarCtl.Value := 0
-        }
-        Picker._Refresh(true)
-    }
-
-    static _OnSimilarChanged(*) {
-        Picker.similar := (Picker.similarCtl.Value = 1)
-        if (Picker.similar) {
-            Picker.vague := false
-            if (Picker.vagueCtl)
-                Picker.vagueCtl.Value := 0
-        }
+        ; The typo/suffix-tolerant ranking is always the default, so turning the
+        ; any-word option off returns to it.
+        Picker.similar := !Picker.vague
         Picker._Refresh(true)
     }
 
@@ -522,6 +550,8 @@ class Picker {
             Picker.loaded := 0
         }
         if (Picker.loaded >= Picker.total) {
+            if (reset)
+                Picker._OnFocus()
             Picker._UpdateChrome()
             return
         }
@@ -575,6 +605,11 @@ class Picker {
         Picker.loaded += page.Length
         if (reset && Picker.loaded > 0)
             Picker.lv.Modify(1, "Select Focus")
+        ; Keep the preview in step with the selection: a tab switch or a new
+        ; query resets the selection to the top row, so the pane must show that
+        ; row too instead of the item that was selected before.
+        if reset
+            Picker._OnFocus()
         Picker._UpdateChrome()
     }
 
@@ -677,7 +712,14 @@ class Picker {
         }
         lx := 10
         Loop n {
-            Picker.tabLabels[A_Index].Move(lx, 46, need[A_Index], 30)
+            lbl := Picker.tabLabels[A_Index]
+            lbl.Move(lx, 46, need[A_Index], 30)
+            ; A centered Static does not repaint its text correctly after
+            ; Move(); without the explicit invalidate the old centered glyphs
+            ; stay on screen and the label reads clipped ("All (37"). Repaint
+            ; each label at its new rectangle (proven on real pixels).
+            DllCall("user32\InvalidateRect", "Ptr", lbl.Hwnd, "Ptr", 0, "Int", 1)
+            DllCall("user32\UpdateWindow", "Ptr", lbl.Hwnd)
             lx += need[A_Index] + gap
         }
     }
@@ -1000,6 +1042,20 @@ class Picker {
         }
     }
 
+    ; Feeds one character into the search box the way a real keystroke would.
+    ; The box is focused first so the caret is where the character lands. Assigning
+    ; Value puts the caret at the START of the box, so the caret is moved back to the
+    ; end: without that, the next character the user types is inserted before this
+    ; one and the word comes out scrambled.
+    static _FeedSearchChar(ch) {
+        Picker.search.Focus()
+        Picker.search.Value .= ch
+        n := StrLen(Picker.search.Value)
+        ; EM_SETSEL (0x00B1) with both ends at the new length puts the caret last.
+        DllCall("user32\SendMessageW", "Ptr", Picker.search.Hwnd, "UInt", 0x00B1, "Ptr", n, "Ptr", n)
+        Picker._OnSearchChanged()
+    }
+
     static _OnKeyDown(wParam, lParam, msg, hwnd) {
         if !Picker.gui || !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
             return
@@ -1070,17 +1126,23 @@ class Picker {
                         case 0xBF: code := 0x2F   ; /
                     }
                 }
-                Picker.search.Focus()
-                Picker.search.Value .= Chr(code)
-                Picker._OnSearchChanged()
+                Picker._FeedSearchChar(Chr(code))
                 return 1
             }
         }
-        ; Swallow the keys this window owns while the focus is in the search box,
-        ; so Enter cannot also activate a dialog default and Tab cannot move the
-        ; caret out of the box behind the user's back.
-        if inSearch && (wParam = 0x0D || wParam = 0x09 || wParam = 0x28 || wParam = 0x26)
-            return 1
+        ; Swallow every key this window acts on, whatever control has focus.
+        ; When the ListView holds focus, returning 0 lets its own default handler
+        ; also move the selection, so one Up/Down press jumps two rows (1,3,5).
+        switch wParam {
+            case 0x0D, 0x09, 0x28, 0x26, 0x22, 0x21, 0x24, 0x23:
+                return 1
+            case 0x2E:
+                if !inSearch
+                    return 1
+            case 0x25, 0x27:
+                if GetKeyState("Ctrl", "P")
+                    return 1
+        }
     }
 
     static _FocusIsSearch() {
@@ -1203,13 +1265,12 @@ class Picker {
         Picker.gui.GetClientPos(, , &cw, &ch)
         ; Top row: the search box takes whatever is left after the fixed-width
         ; combo and checkboxes, so the row still fits at the 760x440 minimum.
-        comboW := 140, vagueW := 160, simW := 250, gap := 10
-        freeW := cw - 20 - comboW - vagueW - simW - 3 * gap
+        comboW := 140, vagueW := 160, gap := 10
+        freeW := cw - 20 - comboW - vagueW - 2 * gap
         searchW := freeW > 150 ? freeW : 150
         Picker.search.Move(10, 8, searchW, 30)
         Picker.timeCtl.Move(10 + searchW + gap, 8, comboW, 30)
         Picker.vagueCtl.Move(10 + searchW + gap + comboW + gap, 12, vagueW, 26)
-        Picker.similarCtl.Move(10 + searchW + gap + comboW + gap + vagueW + gap, 12, simW, 26)
         ; The X clear button sits in the Edit's right-edge padding (build-time
         ; x416 = 10 + 430 - 24); follow the Edit so at the 760x440 minimum it
         ; stays inside the box instead of landing on the Any-word checkbox.
