@@ -36,16 +36,20 @@
 class Recall {
     ; 0 means "no writer armed"; nothing can reach the clipboard in that state.
     static writer := 0
+    static richWriter := 0    ; optional rich (CF_HTML) writer armed via Arm(writer, richWriter)
     static imageLoader := 0   ; ref -> {ok, png, len}; reads stored picture bytes
     static imageWriter := 0   ; (png, len) -> puts picture bytes on the clipboard
     static placed := 0        ; diagnostic count of calls that wrote the clipboard
 
     ; Arms placing. $writer receives exactly one string and is responsible for
     ; the clipboard write; the product passes a function that assigns A_Clipboard.
-    static Arm(writer) {
+    static Arm(writer, richWriter := 0) {
         if !IsObject(writer)
             throw Error("Recall.Arm needs a callable writer")
+        if (richWriter != 0 && !IsObject(richWriter))
+            throw Error("Recall.Arm needs a callable rich writer")
         Recall.writer := writer
+        Recall.richWriter := richWriter
     }
 
     ; Arms picture placing separately, because a picture is bytes and a text
@@ -61,6 +65,7 @@ class Recall {
 
     static Disarm() {
         Recall.writer := 0
+        Recall.richWriter := 0
         Recall.imageLoader := 0
         Recall.imageWriter := 0
     }
@@ -95,6 +100,7 @@ class Recall {
             status: status,
             text: (status = "text") ? full["text_content"] : "",
             imagePath: (status = "image" && full.Has("image_path")) ? full["image_path"] : "",
+            kind: (IsObject(full) && full is Map) ? MapGet(full, "kind", "") : "",
             id: id
         }
     }
@@ -113,6 +119,19 @@ class Recall {
             return Recall._PlaceImage(payload)
         if !Recall.writer
             return {placed: false, reason: "clipboard_not_armed"}
+        kind := IsObject(payload) && payload.HasProp("kind") ? payload.kind : ""
+        if (Recall.richWriter && (kind = "code" || kind = "table")) {
+            res := 0
+            try res := Recall.richWriter.Call(payload.text)
+            catch
+                return {placed: false, reason: "rich_write_failed"}
+            ; PlaceBoth never throws: returns {placed, reason}. A rich write that
+            ; failed to reach the clipboard must NOT be reported placed.
+            if (IsObject(res) && res.HasProp("placed") && !res.placed)
+                return {placed: false, reason: (res.HasProp("reason") && res.reason != "") ? res.reason : "rich_write_failed"}
+            Recall.placed++
+            return {placed: true, reason: ""}
+        }
         Recall.writer.Call(payload.text)
         Recall.placed++
         return {placed: true, reason: ""}

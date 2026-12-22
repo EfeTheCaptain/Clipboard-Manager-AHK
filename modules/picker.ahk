@@ -50,6 +50,17 @@ class Picker {
     static timeCtl := 0
     static vagueCtl := 0
     static preview := 0
+    static previewProse := 0
+    static previewMono := 0
+    static previewIsMono := false
+    static monoText := ""
+    static monoFontSize := 0
+    static widthPct := 85
+    static heightPct := 80
+    static settingsOpen := false
+    static settingsOpener := 0
+    static settingsCloser := 0
+    static gearBtn := 0
     static status := 0
     static tabs := ["All", "Text", "Links", "Code", "Tables", "Web", "Images"]
     static tabKinds := ["all", "text", "link", "code", "table", "web", "image"]
@@ -96,7 +107,18 @@ class Picker {
         ; so clearing on the way out is not enough on its own).
         Picker._ResetSearchState()
         Picker._Refresh(true)
-        Picker.gui.Show("w1060 h620")
+        ; Percentage size from the cursor monitor's work area (§12.2): applied
+        ; on every open so a reopen never keeps a previous window size.
+        wa := Picker._CursorWorkArea()
+        if (IsObject(wa)) {
+            sz := Picker._SizeForWork(wa.w, wa.h, Picker.widthPct, Picker.heightPct)
+            Picker.gui.Show("w" sz.w " h" sz.h)
+        } else {
+            sw := DllCall("user32\GetSystemMetrics", "Int", 0)
+            sh := DllCall("user32\GetSystemMetrics", "Int", 1)
+            sz := Picker._SizeForWork(sw, sh, Picker.widthPct, Picker.heightPct)
+            Picker.gui.Show("w" sz.w " h" sz.h)
+        }
         ; The tab strip cannot be laid out before Show(): a window that was never
         ; shown reports a 0x0 client area, so the strip would keep its build-time
         ; geometry on the first paint.
@@ -163,6 +185,7 @@ class Picker {
     ; the key is gone. A window that is already hidden does nothing and does not
     ; call back again, so a caller that has already locked is not told twice.
     static LockNow() {
+        Picker._CloseSettingsWindow()
         if !Picker.gui
             return false
         if !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
@@ -184,6 +207,7 @@ class Picker {
 
     static Close() {
         SetTimer(Picker._IdleTimer(), 0)
+        Picker._CloseSettingsWindow()
         ; A close can land while the search debounce is still pending (type,
         ; then close within the 180 ms window). Cancel it and the focus watch
         ; here so nothing fires against controls Destroy() is about to remove.
@@ -208,6 +232,12 @@ class Picker {
             Picker.tabLabels := []
             Picker.picCtl := 0
             Picker.picFrame := 0
+            Picker.preview := 0
+            Picker.previewProse := 0
+            Picker.previewMono := 0
+            Picker.gearBtn := 0
+            Picker.previewIsMono := false
+            Picker.monoText := ""
             Picker.cachedPreviewId := 0
             Picker.thumbSlot := 2
             Picker.tabIdx := 1
@@ -232,11 +262,16 @@ class Picker {
             "text", "D8D8D8",
             "accent", "465A7E"
         )
-        g := Gui("+Resize +MinSize760x440 -Caption +E0x08000000", "Clipboard History")
+        g := Gui("-Caption +E0x08000000", "Clipboard History")
         g.BackColor := "2E2E2E"
         g.SetFont("s13 cD8D8D8", "Segoe UI")
         g.MarginX := 10
         g.MarginY := 8
+        ; Fixed-size window (§12.2): remove the resize frame explicitly so no
+        ; drag-resize is possible and the size test's style check always holds.
+        wsStyle := DllCall("user32\GetWindowLongPtrW", "Ptr", g.Hwnd, "Int", -16, "Ptr")
+        DllCall("user32\SetWindowLongPtrW", "Ptr", g.Hwnd, "Int", -16, "Ptr", wsStyle & ~0x00040000)
+        DllCall("user32\SetWindowPos", "Ptr", g.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
 
         Picker.search := g.Add("Edit", "x10 y8 w430 h30 Background323232 cD8D8D8", "")
         Picker.search.OnEvent("Change", ObjBindMethod(Picker, "_OnSearchChanged"))
@@ -262,6 +297,8 @@ class Picker {
         ; Unchecked = typo/suffix-tolerant search (the default); checked = any-word
         ; search (any word suffices, best matches first). Session-only state.
         Picker.vagueCtl := g.Add("Checkbox", "x600 y12 w160 h26 cD8D8D8", "Any-word search")
+        Picker.gearBtn := g.Add("Button", "x766 y12 w34 h26 Background323232 cD8D8D8", Chr(0x2699))
+        Picker.gearBtn.OnEvent("Click", ObjBindMethod(Picker, "_OnGearClick"))
         Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
 
         ; The list and the preview belong to the window, not to a tab page.
@@ -272,13 +309,12 @@ class Picker {
         ; Image thumbnails: one 40x40 ImageList shared by every row. Slot 1 is
         ; a theme-colored placeholder; slots 2..65 hold up to 64 thumbnails, and
         ; slotOwner tracks which card owns a slot so a replaced slot forgets it.
-        Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 40, "Int", 40, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
+        Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 52, "Int", 52, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
         Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi -Hdr Background323232 cD8D8D8", ["Item", "Age"])
         Picker.lv.SetImageList(Picker.thumbIL, 0)
         ; Reserve vertical scrollbar width (SM_CXVSCROLL) in column budget so
         ; horizontal bar never appears; _OnSize refits on resize.
-        sbw := DllCall("user32\GetSystemMetrics", "Int", 2)
-        Picker.lv.ModifyCol(1, 660 - 90 - sbw)
+        Picker.lv.ModifyCol(1, 660 - 90)
         Picker.lv.ModifyCol(2, 90)
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("Click", ObjBindMethod(Picker, "_OnFocus"))
@@ -288,14 +324,14 @@ class Picker {
         Picker.slotOwner := Map()
         hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
         hdcMem := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
-        phBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", 40, "Int", 40, "Ptr")
+        phBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", 52, "Int", 52, "Ptr")
         oldBmp := DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", phBmp, "Ptr")
         br := DllCall("gdi32\CreateSolidBrush", "UInt", 0x323232, "Ptr")
         rc := Buffer(16, 0)
         NumPut("Int", 0, rc, 0)
         NumPut("Int", 0, rc, 4)
-        NumPut("Int", 40, rc, 8)
-        NumPut("Int", 40, rc, 12)
+        NumPut("Int", 52, rc, 8)
+        NumPut("Int", 52, rc, 12)
         DllCall("user32\FillRect", "Ptr", hdcMem, "Ptr", rc.Ptr, "Ptr", br)
         DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", oldBmp, "Ptr")
         DllCall("gdi32\DeleteObject", "Ptr", br)
@@ -311,8 +347,15 @@ class Picker {
         ; scroll instead of re-breaking. -Wrap turns word wrapping off (which also
         ; sets ES_AUTOHSCROLL) and +HScroll adds the horizontal scrollbar; the
         ; control never rewrites the text, so stored and pasted bytes are untouched.
-        Picker.preview := g.Add("Edit", "x680 y80 w370 h420 ReadOnly -Wrap +HScroll vscroll Background323232 cD8D8D8", "")
-        Picker.preview.SetFont("s10 cD8D8D8", "Consolas")
+        Picker.previewProse := g.Add("Edit", "x680 y80 w370 h420 ReadOnly +Wrap Background323232 cD8D8D8", "")
+        Picker.previewProse.SetFont("s13 cD8D8D8", "Segoe UI")
+        Picker.preview := Picker.previewProse
+        Picker.previewMono := g.Add("Edit", "x680 y80 w370 h420 ReadOnly -Wrap Background323232 cD8D8D8", "")
+        Picker.previewMono.SetFont("s10 cD8D8D8", "Consolas")
+        Picker.previewMono.Visible := false
+        Picker._StripScrollbars(Picker.lv.Hwnd)
+        Picker._StripScrollbars(Picker.previewProse.Hwnd)
+        Picker._StripScrollbars(Picker.previewMono.Hwnd)
         ; The image preview is a Picture control created lazily on the first
         ; image selection (in _OnFocus); it shares this pane with the Edit above.
 
@@ -369,26 +412,187 @@ class Picker {
         return Picker.tabIdx
     }
 
+    ; Strips WS_HSCROLL/WS_VSCROLL (and the same EX bits) from a control (§12.3).
+    ; Wheel/keyboard scrolling is unaffected; only the bar chrome is removed.
+    static _StripScrollbars(hwnd) {
+        if !hwnd
+            return
+        style := DllCall("user32\GetWindowLongPtrW", "Ptr", hwnd, "Int", -16, "Ptr")
+        DllCall("user32\SetWindowLongPtrW", "Ptr", hwnd, "Int", -16, "Ptr", style & ~0x00100000 & ~0x00200000)
+        ex := DllCall("user32\GetWindowLongPtrW", "Ptr", hwnd, "Int", -20, "Ptr")
+        DllCall("user32\SetWindowLongPtrW", "Ptr", hwnd, "Int", -20, "Ptr", ex & ~0x00100000 & ~0x00200000)
+        DllCall("user32\SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
+    }
+
+    static _MakeMonoFont(pointSize, hdc) {
+        dpi := DllCall("gdi32\GetDeviceCaps", "Ptr", hdc, "Int", 90, "Int")
+        if (dpi <= 0)
+            dpi := 96
+        height := -DllCall("kernel32\MulDiv", "Int", pointSize, "Int", dpi, "Int", 72, "Int")
+        return DllCall("gdi32\CreateFontW", "Int", height, "Int", 0, "Int", 0, "Int", 0,
+            "Int", 400, "UInt", 0, "UInt", 0, "UInt", 0, "UChar", 1, "UInt", 0, "UInt", 0,
+            "UInt", 0, "UInt", 49, "Str", "Consolas", "Ptr")
+    }
+
+    static _ExtentW(hdc, text) {
+        if (StrLen(text) = 0)
+            return 0
+        buf := Buffer(8, 0)
+        DllCall("gdi32\GetTextExtentPoint32W", "Ptr", hdc, "Ptr", StrPtr(text), "Int", StrLen(text), "Ptr", buf.Ptr)
+        return NumGet(buf, 0, "Int")
+    }
+
+    ; Largest Consolas size in [12,11,10,9] whose longest line fits paneInnerW
+    ; and whose space/U+2500/U+2502 advances are all equal (§12.3.3); else 9.
+    static _MonoFit(text, paneInnerW, hwnd := 0) {
+        if !IsNumber(paneInnerW) || paneInnerW <= 0
+            return 9
+        lines := []
+        for ln in StrSplit(text, "`n") {
+            s := ln
+            if (StrLen(s) > 0 && SubStr(s, StrLen(s)) = "`r")
+                s := SubStr(s, 1, StrLen(s) - 1)
+            if (s != "")
+                lines.Push(s)
+        }
+        hdc := DllCall("user32\GetDC", "Ptr", hwnd, "Ptr")
+        if !hdc
+            return 9
+        chosen := 9
+        try {
+            for size in [12, 11, 10, 9] {
+                hf := Picker._MakeMonoFont(size, hdc)
+                if !hf
+                    continue
+                old := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", hf, "Ptr")
+                sp := Picker._ExtentW(hdc, " ")
+                b1 := Picker._ExtentW(hdc, Chr(0x2500))
+                b2 := Picker._ExtentW(hdc, Chr(0x2502))
+                lw := 0
+                for line in lines {
+                    w := Picker._ExtentW(hdc, line)
+                    if (w > lw)
+                        lw := w
+                }
+                DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", old)
+                DllCall("gdi32\DeleteObject", "Ptr", hf)
+                if (sp > 0 && sp = b1 && sp = b2 && lw <= paneInnerW) {
+                    chosen := size
+                    break
+                }
+            }
+        }
+        DllCall("user32\ReleaseDC", "Ptr", hwnd, "Ptr", hdc)
+        return chosen
+    }
+
+    static _ApplyMonoFit(text) {
+        if !Picker.previewMono
+            return 9
+        Picker.previewMono.GetPos(&mx, &my, &pw, &mh)
+        size := Picker._MonoFit(text, pw - 8, Picker.previewMono.Hwnd)
+        Picker.monoFontSize := size
+        Picker.previewMono.SetFont("s" size " cD8D8D8", "Consolas")
+        return size
+    }
+
+    static AttachSettingsOpener(fn) {
+        Picker.settingsOpener := fn
+    }
+
+    ; Registers the closer the picker lock/hide path calls to drop any open
+    ; settings window before the picker hides.
+    static AttachSettingsCloser(fn) {
+        Picker.settingsCloser := fn
+    }
+
+    ; Clears the open flag and closes any settings window the product owns, so
+    ; a hide/lock never leaves a settings window alive (or the gear dead because
+    ; the open-window handle was never released).
+    static _CloseSettingsWindow() {
+        Picker.settingsOpen := false
+        if Picker.settingsCloser {
+            try {
+                Picker.settingsCloser.Call()
+            } catch as e {
+            }
+        }
+    }
+
+    static _OnGearClick(*) {
+        if !Picker.settingsOpener
+            return
+        Picker.settingsOpen := true
+        try {
+            Picker.settingsOpener.Call()
+        } catch as e {
+            Picker.settingsOpen := false
+        }
+    }
+
+    ; Work-area rectangle {x,y,w,h} of the monitor under the cursor, or 0.
+    static _CursorWorkArea() {
+        pt := Buffer(8, 0)
+        if !DllCall("user32\GetCursorPos", "Ptr", pt)
+            return 0
+        packed := NumGet(pt, 0, "UInt") | (NumGet(pt, 4, "Int") << 32)
+        hmon := DllCall("user32\MonitorFromPoint", "Int64", packed, "UInt", 2, "Ptr")
+        if !hmon
+            return 0
+        ; MONITORINFOEXW: cbSize(0) rcMonitor(4..19) rcWork(20..35) dwFlags(36)
+        mi := Buffer(104, 0)
+        NumPut("UInt", 104, mi, 0)
+        if !DllCall("user32\GetMonitorInfoW", "Ptr", hmon, "Ptr", mi)
+            return 0
+        wl := NumGet(mi, 20, "Int"), wt := NumGet(mi, 24, "Int")
+        wr := NumGet(mi, 28, "Int"), wb := NumGet(mi, 32, "Int")
+        return {x: wl, y: wt, w: wr - wl, h: wb - wt}
+    }
+
+    ; Percentage bounds 30-100 (§12.2 rule 3); non-numeric input falls back.
+    static _PctValue(v, def) {
+        if !IsNumber(v)
+            return def
+        n := Round(v)
+        return Max(30, Min(100, n))
+    }
+
+    static ConfigureSize(wpct := 85, hpct := 80) {
+        Picker.widthPct := Picker._PctValue(wpct, 85)
+        Picker.heightPct := Picker._PctValue(hpct, 80)
+    }
+
+    ; Pure percentage sizing (§12.2 rule 4): w/h are percentages of the work
+    ; area, clamped to [760,ww] x [440,wh] (whole work area when smaller than
+    ; the minimum); x/y are the centred offsets within the work area.
+    static _SizeForWork(ww, wh, wpct, hpct) {
+        wp := Picker._PctValue(wpct, 85)
+        hp := Picker._PctValue(hpct, 80)
+        w := Round(ww * wp / 100)
+        h := Round(wh * hp / 100)
+        if (ww < 760)
+            w := ww
+        else
+            w := Max(760, Min(w, ww))
+        if (wh < 440)
+            h := wh
+        else
+            h := Max(440, Min(h, wh))
+        return {w: w, h: h, x: (ww - w) // 2, y: (wh - h) // 2}
+    }
+
     ; Places the window on the monitor that holds the mouse pointer, centred in
     ; that monitor's usable area (taskbar excluded). Monitors may sit at negative
     ; coordinates and may be smaller than the window, so the clamp keeps the whole
     ; window reachable. Called on every open, not only the first.
     static _PlaceOnCursorMonitor() {
-        pt := Buffer(8, 0)
-        if !DllCall("user32\GetCursorPos", "Ptr", pt)
+        if !Picker.gui
             return
-        packed := NumGet(pt, 0, "UInt") | (NumGet(pt, 4, "Int") << 32)
-        hmon := DllCall("user32\MonitorFromPoint", "Int64", packed, "UInt", 2, "Ptr")
-        if !hmon
+        wa := Picker._CursorWorkArea()
+        if !IsObject(wa)
             return
-        ; MONITORINFOEXW: cbSize(0) rcMonitor(4..19) rcWork(20..35) dwFlags(36)
-        mi := Buffer(104, 0)
-        NumPut("UInt", 104, mi, 0)
-        if !DllCall("user32\GetMonitorInfoW", "Ptr", hmon, "Ptr", mi)
-            return
-        wl := NumGet(mi, 20, "Int"), wt := NumGet(mi, 24, "Int")
-        wr := NumGet(mi, 28, "Int"), wb := NumGet(mi, 32, "Int")
-        ww := wr - wl, wh := wb - wt
+        wl := wa.x, wt := wa.y, ww := wa.w, wh := wa.h
+        wr := wl + ww, wb := wt + wh
         Picker.gui.GetPos(, , &gw, &gh)
         x := wl + Integer((ww - gw) / 2)
         y := wt + Integer((wh - gh) / 2)
@@ -574,7 +778,7 @@ class Picker {
                         else if (row.Has("image_path")) {
                             lp := Picker.imageLoader.Call(row["image_path"])
                             if (IsObject(lp) && lp.ok) {
-                                lb := Thumb.Letterbox(lp.png, lp.len, 40, 0x323232)
+                                lb := Thumb.Letterbox(lp.png, lp.len, 52, 0x323232)
                                 if (lb.ok) {
                                     slot := Picker.thumbSlot
                                     if (Picker.slotOwner.Has(slot)) {
@@ -603,6 +807,9 @@ class Picker {
             Picker.rows.Push(row["id"])
         }
         Picker.loaded += page.Length
+        ; Populating ListView re-asserts WS_VSCROLL; strip bar bits
+        ; again no bar chrome ever appears (SPEC 12.3.1).
+        Picker._StripScrollbars(Picker.lv.Hwnd)
         if (reset && Picker.loaded > 0)
             Picker.lv.Modify(1, "Select Focus")
         ; Keep the preview in step with the selection: a tab switch or a new
@@ -799,8 +1006,10 @@ class Picker {
     static _OnFocus(*) {
         n := Picker._SelectedRow()
         if !n {
+            Picker.previewIsMono := false
             Picker._HidePicture()
-            Picker.preview.Value := ""
+            Picker.previewProse.Value := ""
+            Picker.previewMono.Value := ""
             return
         }
         if (n > Picker.rows.Length)
@@ -808,8 +1017,9 @@ class Picker {
         id := Picker.rows[n]
         full := Cards.Full(id)
         if !IsObject(full) {
+            Picker.previewIsMono := false
             Picker._HidePicture()
-            Picker.preview.Value := "(item vanished)"
+            Picker.previewProse.Value := "(item vanished)"
             return
         }
         if (full.Has("kind") && full["kind"] = "image" && full["image_path"] != ""
@@ -817,9 +1027,25 @@ class Picker {
             Picker._ShowImagePreview(id, full)
             return
         }
-        ; Text rows and image notes without a path keep the wrapped Edit.
+        ; Per-kind preview (§12.3.2): code/table use the no-wrap mono Edit,
+        ; everything else (text/list/web/link/image notes) the wrapped prose
+        ; Edit. The stored text itself is never rewritten.
+        kind := full.Has("kind") ? full["kind"] : ""
+        text := Fmt.Preview(full, full["text_content"], 30)
         Picker._HidePicture()
-        Picker.preview.Value := Fmt.Preview(full, full["text_content"], 30)
+        if (kind = "code" || kind = "table") {
+            Picker.previewIsMono := true
+            Picker.previewProse.Visible := false
+            Picker.previewMono.Value := text
+            Picker.monoText := text
+            Picker._ApplyMonoFit(text)
+            Picker.previewMono.Visible := true
+        } else {
+            Picker.previewIsMono := false
+            Picker.previewMono.Visible := false
+            Picker.previewProse.Value := text
+            Picker.previewProse.Visible := true
+        }
     }
 
     ; The image preview shares the text pane. One update point: called only
@@ -827,11 +1053,12 @@ class Picker {
     ; failure hands the pane straight back to the Edit with the reason; the
     ; UI thread never throws from an image problem.
     static _ShowImagePreview(id, full) {
-        Picker.preview.GetPos(&px, &py, &pw, &ph)
+        Picker.previewProse.GetPos(&px, &py, &pw, &ph)
         pane := {x: px, y: py, w: pw, h: ph}
         if (pane.w < 48 || pane.h < 48) {
+            Picker.previewIsMono := false
             Picker._HidePicture()
-            Picker.preview.Value := "[Image preview unavailable: pane too small]"
+            Picker.previewProse.Value := "[Image preview unavailable: pane too small]"
             return
         }
         hbm := Picker.previewCache.Get(id)
@@ -839,8 +1066,9 @@ class Picker {
             lp := Picker.imageLoader.Call(full["image_path"])
             r := Picker._ComposePreview(lp, pane.w - 8, pane.h - 8)
             if (!r.ok) {
+                Picker.previewIsMono := false
                 Picker._HidePicture()
-                Picker.preview.Value := "[Image preview unavailable: " r.reason "]"
+                Picker.previewProse.Value := "[Image preview unavailable: " r.reason "]"
                 return
             }
             hbm := r.hbm
@@ -852,7 +1080,8 @@ class Picker {
             Picker.picCtl := Picker.gui.Add("Picture",
                 "x" (pane.x + 4) " y" (pane.y + 4) " w" (pane.w - 8) " h" (pane.h - 8) " Hidden Background323232", "")
         }
-        Picker.preview.Visible := false
+        Picker.previewProse.Visible := false
+        Picker.previewMono.Visible := false
         Picker.picFrame.Move(pane.x, pane.y, pane.w, pane.h)
         Picker.picFrame.Visible := true
         Picker.picCtl.Move((pane.x + 4), (pane.y + 4), (pane.w - 8), (pane.h - 8))
@@ -861,13 +1090,19 @@ class Picker {
         Picker.cachedPreviewId := id
     }
 
-    ; Hands the pane back from the Picture to the wrapped text Edit.
+    ; Hands the pane back from the Picture to the active text Edit.
     static _HidePicture() {
         if (Picker.picCtl) {
             Picker.picCtl.Visible := false
             Picker.picFrame.Visible := false
         }
-        Picker.preview.Visible := true
+        if Picker.previewIsMono {
+            Picker.previewProse.Visible := false
+            Picker.previewMono.Visible := true
+        } else {
+            Picker.previewMono.Visible := false
+            Picker.previewProse.Visible := true
+        }
     }
 
     ; -------------------------------------------------------------- interaction
@@ -876,6 +1111,7 @@ class Picker {
     ; the caller lands on this window instead of the target. So the focus result
     ; is handed to the callback rather than computed after it.
     static _OnPick(*) {
+        Picker._CloseSettingsWindow()
         n := Picker._SelectedRow()
         id := (n && n <= Picker.rows.Length) ? Picker.rows[n] : 0
         ; The focus watcher must stop before this window disappears, or the act of
@@ -901,6 +1137,7 @@ class Picker {
     ; hide path cancels the debounce and resets, so a hide-then-reopen through the
     ; hotkey (which never rebuilds the window) can never inherit a stale query.
     static Hide() {
+        Picker._CloseSettingsWindow()
         Picker._StopFocusWatch()
         SetTimer(Picker._SearchTimer(), 0)
         Picker._ResetSearchState()
@@ -917,6 +1154,7 @@ class Picker {
     ; for click-outside, where the user has just chosen a new window and taking the
     ; focus back would undo that choice.
     static _Dismiss(restoreFocus := true) {
+        Picker._CloseSettingsWindow()
         Picker._StopFocusWatch()
         ; A keystroke inside the 180 ms debounce window would otherwise fire
         ; _ApplySearch right after dismissal, running a full refresh against
@@ -952,6 +1190,8 @@ class Picker {
     }
 
     static _CheckFocusLost() {
+        if Picker.settingsOpen
+            return
         if !Picker.gui
             return
         ; A hidden window has nothing to dismiss, and acting anyway could hand
@@ -1031,10 +1271,39 @@ class Picker {
     static _OnWheel(wParam, lParam, msg, hwnd) {
         if !Picker.gui || !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
             return
+        if Picker.settingsOpen
+            return
+        if !Picker._BelongsToPicker(hwnd)
+            return
         ; delta is the high word of wParam; negative means wheel down.
         delta := (wParam >> 16) & 0xFFFF
         if (delta >= 0x8000)
             delta -= 0x10000
+        ; Preview pane (§12.3.1): the scrollbars are hidden, so the wheel must
+        ; still scroll the active preview Edit. Detected by the cursor being
+        ; over the pane, or by the message target being a preview Edit.
+        overPreview := (hwnd = Picker.previewMono.Hwnd || hwnd = Picker.previewProse.Hwnd)
+        if !overPreview {
+            pt := Buffer(8, 0)
+            if DllCall("user32\GetCursorPos", "Ptr", pt.Ptr) {
+                DllCall("user32\ScreenToClient", "Ptr", Picker.gui.Hwnd, "Ptr", pt.Ptr)
+                cxp := NumGet(pt, 0, "Int"), cyp := NumGet(pt, 4, "Int")
+                Picker.previewProse.GetPos(&px, &py, &pw, &ph)
+                if (cxp >= px && cxp < px + pw && cyp >= py && cyp < py + ph)
+                    overPreview := true
+            }
+        }
+        if overPreview {
+            ; Over an active picture preview nothing to scroll: swallow the wheel
+            ; instead of paging the list behind it.
+            if !(Picker.picCtl && Picker.picCtl.Visible) {
+                active := Picker.previewIsMono ? Picker.previewMono : Picker.previewProse
+                lines := -Round(delta / 120) * 3
+                if (lines != 0)
+                    DllCall("user32\SendMessageW", "Ptr", active.Hwnd, "UInt", 0x00B6, "Ptr", 0, "Int", lines)
+            }
+            return
+        }
         if (delta < 0) {
             n := Picker.lv.GetNext()
             if (n = 0 || n = Picker.loaded)
@@ -1058,6 +1327,10 @@ class Picker {
 
     static _OnKeyDown(wParam, lParam, msg, hwnd) {
         if !Picker.gui || !DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
+            return
+        if Picker.settingsOpen
+            return
+        if !Picker._BelongsToPicker(hwnd)
             return
         inSearch := Picker._FocusIsSearch()
         switch wParam {
@@ -1143,6 +1416,17 @@ class Picker {
                 if GetKeyState("Ctrl", "P")
                     return 1
         }
+    }
+
+    ; OnMessage is process-global, so keys and wheel from another window (the
+    ; settings window) still land here. A message with no target (direct test
+    ; calls pass 0) is treated as ours; any other must be rooted at the picker.
+    static _BelongsToPicker(hwnd) {
+        if !hwnd
+            return true
+        if !Picker.gui
+            return false
+        return DllCall("user32\GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr") = Picker.gui.Hwnd
     }
 
     static _FocusIsSearch() {
@@ -1265,12 +1549,14 @@ class Picker {
         Picker.gui.GetClientPos(, , &cw, &ch)
         ; Top row: the search box takes whatever is left after the fixed-width
         ; combo and checkboxes, so the row still fits at the 760x440 minimum.
-        comboW := 140, vagueW := 160, gap := 10
-        freeW := cw - 20 - comboW - vagueW - 2 * gap
+        comboW := 140, vagueW := 160, gearW := 34, gap := 10
+        freeW := cw - 20 - comboW - vagueW - gearW - 3 * gap
         searchW := freeW > 150 ? freeW : 150
         Picker.search.Move(10, 8, searchW, 30)
         Picker.timeCtl.Move(10 + searchW + gap, 8, comboW, 30)
-        Picker.vagueCtl.Move(10 + searchW + gap + comboW + gap, 12, vagueW, 26)
+        vagueX := 10 + searchW + gap + comboW + gap
+        Picker.vagueCtl.Move(vagueX, 12, vagueW, 26)
+        Picker.gearBtn.Move(vagueX + vagueW + gap, 12, gearW, 26)
         ; The X clear button sits in the Edit's right-edge padding (build-time
         ; x416 = 10 + 430 - 24); follow the Edit so at the 760x440 minimum it
         ; stays inside the box instead of landing on the Any-word checkbox.
@@ -1282,20 +1568,28 @@ class Picker {
         bodyH := ch - bodyTop - 34
         if (bodyH < 120)
             bodyH := 120
-        listW := Round((cw - 40) * 0.65)
-        prevW := cw - 40 - listW - 10
+        ; 10 left margin + 10 gap + 10 right margin = 30 (12.4). Both panes
+        ; must end at cw - 10, so listW + prevW = cw - 30.
+        listW := Round((cw - 30) * 0.55)
+        prevW := cw - 30 - listW
         Picker.lv.Move(10, bodyTop, listW, bodyH)
-        Picker.preview.Move(10 + listW + 10, bodyTop, prevW, bodyH)
+        Picker.previewProse.Move(10 + listW + 10, bodyTop, prevW, bodyH)
+        Picker.previewMono.Move(10 + listW + 10, bodyTop, prevW, bodyH)
         if (Picker.picFrame)
             Picker.picFrame.Move(10 + listW + 10, bodyTop, prevW, bodyH)
         if (Picker.picCtl)
             Picker.picCtl.Move(10 + listW + 10 + 4, bodyTop + 4, prevW - 8, bodyH - 8)
         Picker.status.Move(10, ch - 30, cw - 20, 26)
-        ; Reserve the vertical scrollbar width (SM_CXVSCROLL) so the columns never
-        ; exceed the content width when the vertical bar is shown -> no horizontal bar.
-        sbw := DllCall("user32\GetSystemMetrics", "Int", 2)
-        Picker.lv.ModifyCol(1, listW - 90 - sbw)
+        ; Columns refit to the list client width (§12.3.5): with the vertical
+        ; bar style stripped nothing reserves SM_CXVSCROLL any more.
+        Picker.lv.ModifyCol(1, listW - 90)
         Picker.lv.ModifyCol(2, 90)
+        ; Column sizing re-asserts WS_VSCROLL on ListView; strip again so
+        ; no bar chrome ever appears (§12.3.1).
+        Picker._StripScrollbars(Picker.lv.Hwnd)
+        ; Mono auto-fit is recomputed on pane resize (§12.3.3).
+        if Picker.previewIsMono
+            Picker._ApplyMonoFit(Picker.monoText)
         ; Cached previews are sized for the old pane; refit for the new one.
         if (Picker.previewCache) {
             Picker.previewCache.Clear()

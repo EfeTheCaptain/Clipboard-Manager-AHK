@@ -6,6 +6,9 @@
 ; asks for elsewhere but never named a setting for:
 ;   lock_minutes   - how long the window may sit idle before it locks (0 = never)
 ;   vault_file     - the encrypted export, if the owner turns sealing on
+;   picker_width_pct / picker_height_pct - picker window size, percent of the
+;     monitor work area (30-100), applied to the next open and by the settings
+;     window when saved
 ;
 ; Rules this file follows:
 ;   - A missing key is the default, not an error. A broken or unreadable INI is
@@ -22,7 +25,9 @@
 
 ; LockChoicesText uses JoinLines. Include the dependency here rather than relying
 ; on the caller: when it was missing, /validate raised a #Warn dialog and a test
-; looked hung instead of naming the real fault.
+; looked hung instead of naming the real fault. The direction is one way only:
+; settingsui.ahk includes this file, never the reverse, and settingsui.ahk
+; includes utils.ahk itself for the same reason.
 #Include %A_LineFile%\..\utils.ahk
 
 class Settings {
@@ -45,7 +50,9 @@ class Settings {
         "ignore_apps", "Photoshop.exe",
         "start_with_windows", 0,
         "lock_minutes", 60,
-        "vault_file", ""
+        "vault_file", "",
+        "picker_width_pct", 85,
+        "picker_height_pct", 80
     )
 
     ; How long the window may sit idle before it locks, in minutes. The owner
@@ -125,6 +132,17 @@ class Settings {
                     val, Settings.LockChoicesText(), Settings.defaults["lock_minutes"],
                     Settings.LockLabel(Settings.defaults["lock_minutes"])))
                 values[key] := Settings.defaults["lock_minutes"]
+            }
+            ; Picker percentages: closed range 30-100. 0 would mean "never size
+            ; the window", which no owner asked for; 150 would clip the picker.
+            ; Refused and replaced by the default, like a broken integer above.
+            ; Not checked for lock_minutes: its choices (60, 150, 240, 360, 720
+            ; and 0) are all small and must not be range-checked like a size.
+            if ((key = "picker_width_pct" || key = "picker_height_pct")
+                && (parsed < 30 || parsed > 100)) {
+                problems.Push(Format("{} = [{}] is outside 30-100; using {}.",
+                    key, val, Settings.defaults[key]))
+                values[key] := Settings.defaults[key]
             }
         }
         return {values: values, problems: problems, path: path}

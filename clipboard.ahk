@@ -49,6 +49,8 @@ global load
 #Include %A_ScriptDir%\modules\capture.ahk
 #Include %A_ScriptDir%\modules\picker.ahk
 #Include %A_ScriptDir%\modules\recall.ahk
+#Include %A_ScriptDir%\modules\richpaste.ahk
+#Include %A_ScriptDir%\modules\settingsui.ahk
 #Include %A_ScriptDir%\modules\deliver.ahk
 #Include %A_ScriptDir%\modules\store.ahk
 #Include %A_ScriptDir%\modules\store_wiring.ahk
@@ -227,12 +229,16 @@ LogStartup(text) {
 ; Placing a picked item on the clipboard is only allowed when paste is armed.
 ; The writer is A_Clipboard; Recall still decides whether a card may be placed.
 if decide.paste {
-    Recall.Arm(PlaceText)
+    Recall.Arm(PlaceText, PlaceRich)
     Recall.ArmImages(Store_LoadPicture, PutPicture)
 }
 
 PlaceText(s) {
     A_Clipboard := s
+}
+
+PlaceRich(s) {
+    RichPaste.PlaceBoth(s)
 }
 
 ; The item callback. The window has already hidden itself and given focus back,
@@ -316,7 +322,28 @@ ShowWindow(*) {
     ; picture's bytes are a sealed record rather than a file.
     Picker.deletePayload := DeletePayload
     Picker.AttachImageLoader(Store_LoadPicture)
+    Picker.AttachSettingsOpener(OpenPickerSettings)
+    Picker.AttachSettingsCloser(ClosePickerSettings)
+    pwPct := load.values.Has("picker_width_pct") ? load.values["picker_width_pct"] : 85
+    phPct := load.values.Has("picker_height_pct") ? load.values["picker_height_pct"] : 80
+    Picker.ConfigureSize(pwPct, phPct)
     Picker.Open(OnPick, OnDelete, lockMinutes, OnIdleLock)
+}
+
+OpenPickerSettings() {
+    sg := SettingsUi.Open(Picker.gui ? Picker.gui.Hwnd : 0, load.values, settingsPath, ClearSettingsFlag)
+    ; Open returns 0 when a window is already open: the flag must stay set
+    ; then, or the next click into settings reads as click-outside.
+    if !sg && !SettingsUi.IsOpen()
+        Picker.settingsOpen := false
+}
+
+ClearSettingsFlag() {
+    Picker.settingsOpen := false
+}
+
+ClosePickerSettings() {
+    SettingsUi.CloseOpen()
 }
 
 ; --show opens the window immediately instead of waiting for the hotkey. It is
