@@ -61,7 +61,10 @@ class SettingsUi {
     static _openGui := 0
     static _hoverRegistered := 0
     static _tooltipShown := false
-static _hoverCb := 0
+    static _hoverCb := 0
+    static _filePickFn := 0
+    static _exportFn := 0
+    static _importFn := 0
     static _IsFlag(key) {
         for k in SettingsUi._FlagKeys
             if (k = key)
@@ -121,7 +124,9 @@ static _hoverCb := 0
             case "vault_file": return "Path of the encrypted export file. A path, never a secret; the PIN is not stored here. Key: vault_file. Applies next launch."
             case "picker_width_pct": return "Picker width as a percent of the screen (30" . Chr(0x2013) . "100). Key: picker_width_pct. Applies at the next open."
             case "picker_height_pct": return "Picker height as a percent of the screen (30" . Chr(0x2013) . "100). Key: picker_height_pct. Applies at the next open."
-            case "preview_font_size": return "Text size of the reading preview (10" . Chr(0x2013) . "28). Code and table previews auto-fit to the pane width instead. Key: preview_font_size. Applies at the next open."
+            case "preview_font_size": return "Text size of both preview panes (monospace, 10" . Chr(0x2013) . "28). Key: preview_font_size. Applies at the next open."
+            case "export": return "Save a copy of the whole clipboard history to a file. The file is not encrypted: it holds every item in plain form, including passwords. Applies immediately."
+            case "import": return "Merge another clipboard history export file into this history. Existing items are kept; duplicates are skipped. Applies immediately."
         }
         return ""
     }
@@ -212,6 +217,16 @@ static _hoverCb := 0
             (gBtn, gInfo) => SettingsUi._OnClose(sg, values, onClosed, ctrls, status))
         sg._btnSave := btnSave
         sg._btnClose := btnClose
+        btnExport := sg.AddButton("x18 y" . (h - 46) . " w110 h30 "
+            . SettingsUi._CtlOpts("hotkey"), "Export" . Chr(0x2026))
+        btnExport.OnEvent("Click",
+            (gBtn, gInfo) => SettingsUi._OnExport(sg, status))
+        btnImport := sg.AddButton("x138 y" . (h - 46) . " w110 h30 "
+            . SettingsUi._CtlOpts("hotkey"), "Import" . Chr(0x2026))
+        btnImport.OnEvent("Click",
+            (gBtn, gInfo) => SettingsUi._OnImport(sg, status))
+        sg._btnExport := btnExport
+        sg._btnImport := btnImport
 
         ; Esc closes like Close. No other key handling: Esc in the picker is the
         ; picker's job and must not reach a closed settings window.
@@ -238,6 +253,10 @@ static _hoverCb := 0
         for key, ctl in ctrls
             sg._controls[key] := [SettingsUi._RectOf(ctl, "x"), SettingsUi._RectOf(ctl, "y"),
                 SettingsUi._RectOf(ctl, "w"), SettingsUi._RectOf(ctl, "h")]
+        sg._controls["export"] := [SettingsUi._RectOf(btnExport, "x"), SettingsUi._RectOf(btnExport, "y"),
+            SettingsUi._RectOf(btnExport, "w"), SettingsUi._RectOf(btnExport, "h")]
+        sg._controls["import"] := [SettingsUi._RectOf(btnImport, "x"), SettingsUi._RectOf(btnImport, "y"),
+            SettingsUi._RectOf(btnImport, "w"), SettingsUi._RectOf(btnImport, "h")]
         return sg
     }
 
@@ -439,6 +458,57 @@ static _hoverCb := 0
     ; MsgBox. A valid save writes through Settings.Save with the settings path,
     ; re-reads the file with Settings.Load to prove the round trip, updates the
     ; handed-in Map in place and closes (which invokes onClosed).
+    ; Export… / Import… (SPEC 14.4): the injected file picker returns the chosen
+    ; path ("" = cancelled); the injected closure returns the transfer result
+    ; object. Results and refusals land in the inline status line only.
+    static _OnExport(sg, status) {
+    if !IsObject(SettingsUi._filePickFn)
+    return false
+    path := SettingsUi._filePickFn.Call("export", "clipboard-history-" . FormatTime(A_Now, "yyyyMMdd") . ".db")
+    if (Type(path) != "String" || path = "")
+    return false
+    if !IsObject(SettingsUi._exportFn) {
+    status.Value := "No open history."
+    return false
+    }
+    res := SettingsUi._exportFn.Call(path)
+    if (IsObject(res) && res.HasProp("ok") && res.ok && res.HasProp("count")) {
+    status.Value := "Exported " . res.count . " items to " . path . "."
+    return true
+    }
+    reason := ""
+    if (IsObject(res) && res.HasProp("reason") && res.reason != "")
+    reason := res.reason
+    if (reason != "")
+    status.Value := reason
+    else
+    status.Value := "Export failed."
+    return false
+    }
+    static _OnImport(sg, status) {
+    if !IsObject(SettingsUi._filePickFn)
+    return false
+    path := SettingsUi._filePickFn.Call("import", "")
+    if (Type(path) != "String" || path = "")
+    return false
+    if !IsObject(SettingsUi._importFn) {
+    status.Value := "No open history."
+    return false
+    }
+    res := SettingsUi._importFn.Call(path)
+    if (IsObject(res) && res.HasProp("ok") && res.ok && res.HasProp("imported") && res.HasProp("skipped")) {
+    status.Value := "Imported " . res.imported . ", skipped " . res.skipped . "."
+    return true
+    }
+    reason := ""
+    if (IsObject(res) && res.HasProp("reason") && res.reason != "")
+    reason := res.reason
+    if (reason != "")
+    status.Value := reason
+    else
+    status.Value := "Import failed."
+    return false
+    }
     static _OnSave(ctrl, values, settingsPath, onClosed, ctrls, status) {
         res := SettingsUi._Validate(ctrls)
         if (res.problems.Length > 0) {
@@ -542,6 +612,16 @@ static _hoverCb := 0
     ; created with +Owner so closing the picker closes it; the fixed size is
     ; applied on Show and the window is centred on the monitor holding the
     ; picker.
+    ; Injected seams (SPEC 14.4.5): the file dialog and the SQL work are never
+    ; reachable from a headless test. The caller (clipboard.ahk) supplies both;
+    ; settingsui only passes the chosen path to the transfer closures.
+    static AttachFilePicker(fn) {
+        SettingsUi._filePickFn := fn
+    }
+    static AttachTransfer(exportFn, importFn) {
+        SettingsUi._exportFn := exportFn
+        SettingsUi._importFn := importFn
+    }
     static Open(ownerHwnd, values, settingsPath, onClosed := 0) {
         if (IsObject(SettingsUi._openGui) && DllCall("user32.dll\IsWindow", "Ptr", SettingsUi._openGui.Hwnd))
             return 0

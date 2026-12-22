@@ -51,6 +51,7 @@ global load
 #Include %A_ScriptDir%\modules\recall.ahk
 #Include %A_ScriptDir%\modules\richpaste.ahk
 #Include %A_ScriptDir%\modules\settingsui.ahk
+#Include %A_ScriptDir%\modules\transfer.ahk
 #Include %A_ScriptDir%\modules\deliver.ahk
 #Include %A_ScriptDir%\modules\store.ahk
 #Include %A_ScriptDir%\modules\store_wiring.ahk
@@ -324,6 +325,8 @@ ShowWindow(*) {
     Picker.AttachImageLoader(Store_LoadPicture)
     Picker.AttachSettingsOpener(OpenPickerSettings)
     Picker.AttachSettingsCloser(ClosePickerSettings)
+    SettingsUi.AttachFilePicker(PickTransferFile)
+    SettingsUi.AttachTransfer(ExportHistory, ImportHistory)
     pwPct := load.values.Has("picker_width_pct") ? load.values["picker_width_pct"] : 85
     phPct := load.values.Has("picker_height_pct") ? load.values["picker_height_pct"] : 80
     Picker.ConfigureSize(pwPct, phPct)
@@ -346,6 +349,30 @@ ClearSettingsFlag() {
 
 ClosePickerSettings() {
     SettingsUi.CloseOpen()
+}
+
+; --------------------------------------------------- history export / import
+; SPEC 14.4.5: the settings window never opens a dialog and never touches
+; SQLite; it calls back into these closures with the path the owner chose.
+PickTransferFile(mode, suggested := "") {
+    if (mode = "import")
+        return FileSelect(3, A_ScriptDir, "Import clipboard history", "Clipboard history export (*.db)")
+    ; "S16": Save dialog with the overwrite prompt; the suggested filename is
+    ; prefilled in the edit field (FileSelect RootDir\Filename form).
+    return FileSelect("S16", A_ScriptDir . "\" . suggested, "Export clipboard history", "Clipboard history export (*.db)")
+}
+
+ExportHistory(file) {
+    return Transfer.Export(SQLiteTest.db, file)
+}
+
+ImportHistory(file) {
+    res := Transfer.Import(SQLiteTest.db, file)
+    ; SPEC 14.4.4: a successful import in vault mode is sealed by the normal
+    ; debounced save; plaintext mode writes directly and needs nothing extra.
+    if (IsObject(res) && res.ok && usingVault)
+        SecureStore.MarkDirty()
+    return res
 }
 
 ; --show opens the window immediately instead of waiting for the hotkey. It is

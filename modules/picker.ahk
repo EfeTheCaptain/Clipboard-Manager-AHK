@@ -53,8 +53,7 @@ class Picker {
     static previewProse := 0
     static previewMono := 0
     static previewIsMono := false
-    static monoText := ""
-    static monoFontSize := 0
+    static themeRefusals := []
     static previewFontSize := 14
     static widthPct := 85
     static heightPct := 80
@@ -238,7 +237,7 @@ class Picker {
             Picker.previewMono := 0
             Picker.gearBtn := 0
             Picker.previewIsMono := false
-            Picker.monoText := ""
+            
             Picker.cachedPreviewId := 0
             Picker.thumbSlot := 2
             Picker.tabIdx := 1
@@ -313,10 +312,21 @@ class Picker {
         Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 52, "Int", 52, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
         Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi -Hdr Background323232 cD8D8D8", ["Item", "Age"])
         Picker.lv.SetImageList(Picker.thumbIL, 0)
-        ; Reserve vertical scrollbar width (SM_CXVSCROLL) in column budget so
-        ; horizontal bar never appears; _OnSize refits on resize.
-        Picker.lv.ModifyCol(1, 660 - 90)
-        Picker.lv.ModifyCol(2, 90)
+        ; Column budget reserves visible vertical scrollbar (SM_CXVSCROLL)
+        ; and ListView borders (2 x SM_CXEDGE) so horizontal bar never
+        ; needed; _OnSize refits same formula on resize.
+        edge := 2 * DllCall("user32\GetSystemMetrics", "Int", 45)
+        vsb := DllCall("user32\GetSystemMetrics", "Int", 2)
+        col1W := 660 - 90 - vsb - edge
+        col2W := 90
+        if (col1W < 120) {
+            col1W := 120
+            col2W := 660 - vsb - edge - col1W
+            if (col2W < 40)
+                col2W := 40
+        }
+        Picker.lv.ModifyCol(1, col1W)
+        Picker.lv.ModifyCol(2, col2W)
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("Click", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
@@ -349,14 +359,16 @@ class Picker {
         ; sets ES_AUTOHSCROLL) and +HScroll adds the horizontal scrollbar; the
         ; control never rewrites the text, so stored and pasted bytes are untouched.
         Picker.previewProse := g.Add("Edit", "x680 y80 w370 h420 ReadOnly +Wrap Background323232 cD8D8D8", "")
-        Picker.previewProse.SetFont("s" Picker.previewFontSize " cD8D8D8", "Segoe UI")
+        Picker.previewProse.SetFont("s" Picker.previewFontSize " cD8D8D8", "Consolas")
         Picker.preview := Picker.previewProse
         Picker.previewMono := g.Add("Edit", "x680 y80 w370 h420 ReadOnly -Wrap Background323232 cD8D8D8", "")
-        Picker.previewMono.SetFont("s10 cD8D8D8", "Consolas")
+        Picker.previewMono.SetFont("s" Picker.previewFontSize " cD8D8D8", "Consolas")
         Picker.previewMono.Visible := false
-        Picker._EnsureBarsStripped()
-        Picker._StripScrollbars(Picker.previewProse.Hwnd)
-        Picker._StripScrollbars(Picker.previewMono.Hwnd)
+        ; Scrollbars stay visible and themed dark (SPEC 14.1.2): refused
+        ; call leaves control light and recorded, never thrown.
+        Picker._ApplyDarkTheme(Picker.lv.Hwnd)
+        Picker._ApplyDarkTheme(Picker.previewProse.Hwnd)
+        Picker._ApplyDarkTheme(Picker.previewMono.Hwnd)
         ; The image preview is a Picture control created lazily on the first
         ; image selection (in _OnFocus); it shares this pane with the Edit above.
 
@@ -413,21 +425,37 @@ class Picker {
         return Picker.tabIdx
     }
 
-    ; Strips WS_HSCROLL/WS_VSCROLL (and the same EX bits) from a control (§12.3).
-    ; Wheel/keyboard scrolling is unaffected; only the bar chrome is removed.
-    static _StripScrollbars(hwnd) {
+    ; Dark scrollbars on Windows 11 (SPEC 14.1.2): documented system theming,
+    ; no new dependency, no owner-draw. refused leaves control light
+    ; and appended Picker.themeRefusals, never thrown.
+    static _ApplyDarkTheme(hwnd) {
         if !hwnd
-            return
-        style := DllCall("user32\GetWindowLongPtrW", "Ptr", hwnd, "Int", -16, "Ptr")
-        DllCall("user32\SetWindowLongPtrW", "Ptr", hwnd, "Int", -16, "Ptr", style & ~0x00100000 & ~0x00200000)
-        ex := DllCall("user32\GetWindowLongPtrW", "Ptr", hwnd, "Int", -20, "Ptr")
-        DllCall("user32\SetWindowLongPtrW", "Ptr", hwnd, "Int", -20, "Ptr", ex & ~0x00100000 & ~0x00200000)
-        DllCall("user32\SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
+            return false
+        ok := true
+        try {
+            hr := DllCall("uxtheme\SetWindowTheme", "Ptr", hwnd, "WStr", "DarkMode_Explorer", "Ptr", 0, "Int")
+            if (hr != 0) {
+                Picker.themeRefusals.Push("SetWindowTheme:" . hr)
+                ok := false
+            }
+        } catch Any as e {
+            Picker.themeRefusals.Push("SetWindowTheme threw")
+            ok := false
+        }
+        try {
+            v := Buffer(4, 0)
+            NumPut("Int", 1, v, 0)
+            hr2 := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 20, "Ptr", v.Ptr, "UInt", 4, "Int")
+            if (hr2 != 0) {
+                Picker.themeRefusals.Push("DwmSetWindowAttribute:" . hr2)
+                ok := false
+            }
+        } catch Any as e {
+            Picker.themeRefusals.Push("DwmSetWindowAttribute threw")
+            ok := false
+        }
+        return ok
     }
-
-     static _EnsureBarsStripped() {
-         Picker._StripScrollbars(Picker.lv.Hwnd)
-     }
  
      static ConfigurePreviewFont(size) {
          if !IsNumber(size)
@@ -440,26 +468,21 @@ class Picker {
          if (size > 28)
              size := 28
          Picker.previewFontSize := size
+         ; SPEC 14.2: apply at once to both preview Edits when they exist.
+         if IsObject(Picker.previewProse) {
+             Picker.previewProse.SetFont("s" Picker.previewFontSize " cD8D8D8", "Consolas")
+             if IsObject(Picker.previewMono)
+                 Picker.previewMono.SetFont("s" Picker.previewFontSize " cD8D8D8", "Consolas")
+         }
      }
  
-     ; Row height of the list in pixels, from the first item's rect; 52 is only
-    ; a fallback when no item exists yet. LVM_SCROLL takes pixels, so 3 rows
-    ; per notch must be 3 * this height, never a hard-coded pixel count.
-    static _ListRowHeight() {
-        if !IsObject(Picker.lv)
-            return 52
-        rc := Buffer(16, 0)
-        DllCall("user32\SendMessageW", "Ptr", Picker.lv.Hwnd, "UInt", 0x100E, "Ptr", 0, "Ptr", rc.Ptr, "Ptr")
-        h := NumGet(rc, 12, "Int") - NumGet(rc, 4, "Int")
-        if (h > 0)
-            return h
-        return 52
-    }
-
+    ; Whole-row wheel (SPEC 14.1.4, recorded variant B): list's own
+    ; WM_VSCROLL (0x0115) with SB_LINEDOWN (1) / SB_LINEUP (0), three times
+    ; per notch, moves top index exactly +3 / -3. Pixel LVM_SCROLL was
+    ; source half-glyph rows (mangled text) and gone.
     static _WheelList(notches) {
          if !IsObject(Picker.lv)
              return
-         rh := Picker._ListRowHeight()
          hwnd := Picker.lv.Hwnd
          if (notches < 0) {
              steps := -notches
@@ -471,7 +494,8 @@ class Picker {
                  if (top + perPage >= Picker.loaded && Picker.total > Picker.loaded) {
                      Picker._Refresh(false)
                  } else {
-                     DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1014, "Ptr", 0, "Int", 3 * rh, "Ptr")
+                     Loop 3
+                         DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x0115, "Ptr", 1, "Ptr", 0)
                  }
              }
          } else if (notches > 0) {
@@ -482,91 +506,12 @@ class Picker {
                      top := DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Int")
                      if (top = 0)
                          break
-                     DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1014, "Ptr", 0, "Int", -3 * rh, "Ptr")
+                     Loop 3
+                         DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x0115, "Ptr", 0, "Ptr", 0)
                  }
              }
          }
-         Picker._EnsureBarsStripped()
      }
- 
-     static _MakeMonoFont(pointSize, hdc) {
-        dpi := DllCall("gdi32\GetDeviceCaps", "Ptr", hdc, "Int", 90, "Int")
-        if (dpi <= 0)
-            dpi := 96
-        height := -DllCall("kernel32\MulDiv", "Int", pointSize, "Int", dpi, "Int", 72, "Int")
-        return DllCall("gdi32\CreateFontW", "Int", height, "Int", 0, "Int", 0, "Int", 0,
-            "Int", 400, "UInt", 0, "UInt", 0, "UInt", 0, "UChar", 1, "UInt", 0, "UInt", 0,
-            "UInt", 0, "UInt", 49, "Str", "Consolas", "Ptr")
-    }
-
-    static _ExtentW(hdc, text) {
-        if (StrLen(text) = 0)
-            return 0
-        buf := Buffer(8, 0)
-        DllCall("gdi32\GetTextExtentPoint32W", "Ptr", hdc, "Ptr", StrPtr(text), "Int", StrLen(text), "Ptr", buf.Ptr)
-        return NumGet(buf, 0, "Int")
-    }
-
-    ; Largest Consolas size in [12,11,10,9] whose longest line fits paneInnerW
-    ; and whose space/U+2500/U+2502 advances are all equal (§12.3.3); else 9.
-    static _MonoFit(text, paneInnerW, hwnd := 0) {
-        if !IsNumber(paneInnerW) || paneInnerW <= 0
-            return 9
-        lines := []
-        for ln in StrSplit(text, "`n") {
-            s := ln
-            if (StrLen(s) > 0 && SubStr(s, StrLen(s)) = "`r")
-                s := SubStr(s, 1, StrLen(s) - 1)
-            if (s != "")
-                lines.Push(s)
-        }
-        hdc := DllCall("user32\GetDC", "Ptr", hwnd, "Ptr")
-        if !hdc
-            return 9
-        chosen := 9
-        try {
-            _cand := []
-            for _s in [12, 11, 10, 9] {
-                if (_s <= Picker.previewFontSize)
-                    _cand.Push(_s)
-            }
-            if (_cand.Length = 0)
-                _cand := [9]
-            for size in _cand {
-                hf := Picker._MakeMonoFont(size, hdc)
-                if !hf
-                    continue
-                old := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", hf, "Ptr")
-                sp := Picker._ExtentW(hdc, " ")
-                b1 := Picker._ExtentW(hdc, Chr(0x2500))
-                b2 := Picker._ExtentW(hdc, Chr(0x2502))
-                lw := 0
-                for line in lines {
-                    w := Picker._ExtentW(hdc, line)
-                    if (w > lw)
-                        lw := w
-                }
-                DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", old)
-                DllCall("gdi32\DeleteObject", "Ptr", hf)
-                if (sp > 0 && sp = b1 && sp = b2 && lw <= paneInnerW) {
-                    chosen := size
-                    break
-                }
-            }
-        }
-        DllCall("user32\ReleaseDC", "Ptr", hwnd, "Ptr", hdc)
-        return chosen
-    }
-
-    static _ApplyMonoFit(text) {
-        if !Picker.previewMono
-            return 9
-        Picker.previewMono.GetPos(&mx, &my, &pw, &mh)
-        size := Picker._MonoFit(text, pw - 8, Picker.previewMono.Hwnd)
-        Picker.monoFontSize := size
-        Picker.previewMono.SetFont("s" size " cD8D8D8", "Consolas")
-        return size
-    }
 
     static AttachSettingsOpener(fn) {
         Picker.settingsOpener := fn
@@ -879,9 +824,6 @@ class Picker {
             Picker.rows.Push(row["id"])
         }
         Picker.loaded += page.Length
-        ; Populating ListView re-asserts WS_VSCROLL; strip bar bits
-        ; again no bar chrome ever appears (SPEC 12.3.1).
-        Picker._EnsureBarsStripped()
         if (reset && Picker.loaded > 0)
             Picker.lv.Modify(1, "Select Focus")
         ; Keep the preview in step with the selection: a tab switch or a new
@@ -1109,8 +1051,6 @@ class Picker {
             Picker.previewIsMono := true
             Picker.previewProse.Visible := false
             Picker.previewMono.Value := text
-            Picker.monoText := text
-            Picker._ApplyMonoFit(text)
             Picker.previewMono.Visible := true
         } else {
             Picker.previewIsMono := false
@@ -1330,6 +1270,10 @@ class Picker {
         if Picker.onDelete
             Picker.onDelete.Call(id)
         Picker._Refresh(true)
+        ; SPEC 14.3.2: transient proof message until the next refresh repaints
+        ; the counts line; only when a row was really removed.
+        if (IsObject(res) && res.deleted)
+            Picker.status.Value := "Item deleted permanently."
     }
 
     static _TogglePinSelected() {
@@ -1587,7 +1531,6 @@ class Picker {
                 target := Picker.loaded
         }
         Picker._SelectRow(target)
-        Picker._EnsureBarsStripped()
     }
 
     static _SelectRow(n) {
@@ -1596,7 +1539,6 @@ class Picker {
         n := Max(1, Min(n, Picker.loaded))
         Picker.lv.Modify(n, "Select Focus")
         Picker.lv.Modify(n, "Vis")
-        Picker._EnsureBarsStripped()
         Picker._OnFocus()
     }
 
@@ -1650,16 +1592,21 @@ class Picker {
         if (Picker.picCtl)
             Picker.picCtl.Move(10 + listW + 10 + 4, bodyTop + 4, prevW - 8, bodyH - 8)
         Picker.status.Move(10, ch - 30, cw - 20, 26)
-        ; Columns refit to the list client width (§12.3.5): with the vertical
-        ; bar style stripped nothing reserves SM_CXVSCROLL any more.
-        Picker.lv.ModifyCol(1, listW - 90)
-        Picker.lv.ModifyCol(2, 90)
-        ; Column sizing re-asserts WS_VSCROLL on ListView; strip again so
-        ; no bar chrome ever appears (§12.3.1).
-        Picker._EnsureBarsStripped()
-        ; Mono auto-fit is recomputed on pane resize (§12.3.3).
-        if Picker.previewIsMono
-            Picker._ApplyMonoFit(Picker.monoText)
+        ; Columns refit list client width (§12.3.5, §14.1.3): budget
+        ; reserves visible vertical scrollbar (SM_CXVSCROLL) and
+        ; ListView borders (2 x SM_CXEDGE) so horizontal bar never needed.
+        edge := 2 * DllCall("user32\GetSystemMetrics", "Int", 45)
+        vsb := DllCall("user32\GetSystemMetrics", "Int", 2)
+        col1W := listW - 90 - vsb - edge
+        col2W := 90
+        if (col1W < 120) {
+            col1W := 120
+            col2W := listW - vsb - edge - col1W
+            if (col2W < 40)
+                col2W := 40
+        }
+        Picker.lv.ModifyCol(1, col1W)
+        Picker.lv.ModifyCol(2, col2W)
         ; Cached previews are sized for the old pane; refit for the new one.
         if (Picker.previewCache) {
             Picker.previewCache.Clear()
