@@ -52,7 +52,8 @@ class Settings {
         "lock_minutes", 60,
         "vault_file", "",
         "picker_width_pct", 85,
-        "picker_height_pct", 80
+        "picker_height_pct", 80,
+        "preview_font_size", 14
     )
 
     ; How long the window may sit idle before it locks, in minutes. The owner
@@ -141,6 +142,12 @@ class Settings {
             if ((key = "picker_width_pct" || key = "picker_height_pct")
                 && (parsed < 30 || parsed > 100)) {
                 problems.Push(Format("{} = [{}] is outside 30-100; using {}.",
+                    key, val, Settings.defaults[key]))
+                values[key] := Settings.defaults[key]
+            }
+            ; Preview font size: closed range 10-28 (SPEC 13.3, 13.0.3).
+            if (key = "preview_font_size" && (parsed < 10 || parsed > 28)) {
+                problems.Push(Format("{} = [{}] is outside 10-28; using {}.",
                     key, val, Settings.defaults[key]))
                 values[key] := Settings.defaults[key]
             }

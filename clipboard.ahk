@@ -327,6 +327,8 @@ ShowWindow(*) {
     pwPct := load.values.Has("picker_width_pct") ? load.values["picker_width_pct"] : 85
     phPct := load.values.Has("picker_height_pct") ? load.values["picker_height_pct"] : 80
     Picker.ConfigureSize(pwPct, phPct)
+    previewFontSize := load.values.Has("preview_font_size") ? load.values["preview_font_size"] : 14
+    Picker.ConfigurePreviewFont(previewFontSize)
     Picker.Open(OnPick, OnDelete, lockMinutes, OnIdleLock)
 }
 

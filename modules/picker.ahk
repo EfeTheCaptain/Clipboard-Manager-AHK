@@ -55,6 +55,7 @@ class Picker {
     static previewIsMono := false
     static monoText := ""
     static monoFontSize := 0
+    static previewFontSize := 14
     static widthPct := 85
     static heightPct := 80
     static settingsOpen := false
@@ -348,12 +349,12 @@ class Picker {
         ; sets ES_AUTOHSCROLL) and +HScroll adds the horizontal scrollbar; the
         ; control never rewrites the text, so stored and pasted bytes are untouched.
         Picker.previewProse := g.Add("Edit", "x680 y80 w370 h420 ReadOnly +Wrap Background323232 cD8D8D8", "")
-        Picker.previewProse.SetFont("s13 cD8D8D8", "Segoe UI")
+        Picker.previewProse.SetFont("s" Picker.previewFontSize " cD8D8D8", "Segoe UI")
         Picker.preview := Picker.previewProse
         Picker.previewMono := g.Add("Edit", "x680 y80 w370 h420 ReadOnly -Wrap Background323232 cD8D8D8", "")
         Picker.previewMono.SetFont("s10 cD8D8D8", "Consolas")
         Picker.previewMono.Visible := false
-        Picker._StripScrollbars(Picker.lv.Hwnd)
+        Picker._EnsureBarsStripped()
         Picker._StripScrollbars(Picker.previewProse.Hwnd)
         Picker._StripScrollbars(Picker.previewMono.Hwnd)
         ; The image preview is a Picture control created lazily on the first
@@ -379,9 +380,9 @@ class Picker {
         g.OnEvent("Escape", ObjBindMethod(Picker, "_OnClose"))
         g.OnEvent("Size", ObjBindMethod(Picker, "_OnSize"))
 
-        ; Wheel and page keys are taken at the window level: the ListView only
-        ; holds one page, so reaching the end of it means "load more", not
-        ; "scroll the control".
+        ; Wheel and page keys are taken at the window level: the wheel scrolls
+        ; the list through _WheelList and asks for more rows only when the
+        ; bottom of the loaded rows is reached.
         OnMessage(0x020A, ObjBindMethod(Picker, "_OnWheel"))   ; WM_MOUSEWHEEL
         OnMessage(0x0100, ObjBindMethod(Picker, "_OnKeyDown")) ; WM_KEYDOWN
 
@@ -424,7 +425,71 @@ class Picker {
         DllCall("user32\SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x0027)
     }
 
-    static _MakeMonoFont(pointSize, hdc) {
+     static _EnsureBarsStripped() {
+         Picker._StripScrollbars(Picker.lv.Hwnd)
+     }
+ 
+     static ConfigurePreviewFont(size) {
+         if !IsNumber(size)
+             size := 14
+         size := Integer(size)
+         if (size = 0)
+             size := 14
+         if (size < 10)
+             size := 10
+         if (size > 28)
+             size := 28
+         Picker.previewFontSize := size
+     }
+ 
+     ; Row height of the list in pixels, from the first item's rect; 52 is only
+    ; a fallback when no item exists yet. LVM_SCROLL takes pixels, so 3 rows
+    ; per notch must be 3 * this height, never a hard-coded pixel count.
+    static _ListRowHeight() {
+        if !IsObject(Picker.lv)
+            return 52
+        rc := Buffer(16, 0)
+        DllCall("user32\SendMessageW", "Ptr", Picker.lv.Hwnd, "UInt", 0x100E, "Ptr", 0, "Ptr", rc.Ptr, "Ptr")
+        h := NumGet(rc, 12, "Int") - NumGet(rc, 4, "Int")
+        if (h > 0)
+            return h
+        return 52
+    }
+
+    static _WheelList(notches) {
+         if !IsObject(Picker.lv)
+             return
+         rh := Picker._ListRowHeight()
+         hwnd := Picker.lv.Hwnd
+         if (notches < 0) {
+             steps := -notches
+             Loop steps {
+                 top := DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Int")
+                 perPage := DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1028, "Ptr", 0, "Ptr", 0, "Int")
+                 if (perPage <= 0)
+                     perPage := 1
+                 if (top + perPage >= Picker.loaded && Picker.total > Picker.loaded) {
+                     Picker._Refresh(false)
+                 } else {
+                     DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1014, "Ptr", 0, "Int", 3 * rh, "Ptr")
+                 }
+             }
+         } else if (notches > 0) {
+             top0 := DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Int")
+             if (top0 != 0) {
+                 steps := notches
+                 Loop steps {
+                     top := DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Int")
+                     if (top = 0)
+                         break
+                     DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x1014, "Ptr", 0, "Int", -3 * rh, "Ptr")
+                 }
+             }
+         }
+         Picker._EnsureBarsStripped()
+     }
+ 
+     static _MakeMonoFont(pointSize, hdc) {
         dpi := DllCall("gdi32\GetDeviceCaps", "Ptr", hdc, "Int", 90, "Int")
         if (dpi <= 0)
             dpi := 96
@@ -460,7 +525,14 @@ class Picker {
             return 9
         chosen := 9
         try {
-            for size in [12, 11, 10, 9] {
+            _cand := []
+            for _s in [12, 11, 10, 9] {
+                if (_s <= Picker.previewFontSize)
+                    _cand.Push(_s)
+            }
+            if (_cand.Length = 0)
+                _cand := [9]
+            for size in _cand {
                 hf := Picker._MakeMonoFont(size, hdc)
                 if !hf
                     continue
@@ -809,7 +881,7 @@ class Picker {
         Picker.loaded += page.Length
         ; Populating ListView re-asserts WS_VSCROLL; strip bar bits
         ; again no bar chrome ever appears (SPEC 12.3.1).
-        Picker._StripScrollbars(Picker.lv.Hwnd)
+        Picker._EnsureBarsStripped()
         if (reset && Picker.loaded > 0)
             Picker.lv.Modify(1, "Select Focus")
         ; Keep the preview in step with the selection: a tab switch or a new
@@ -1304,11 +1376,7 @@ class Picker {
             }
             return
         }
-        if (delta < 0) {
-            n := Picker.lv.GetNext()
-            if (n = 0 || n = Picker.loaded)
-                Picker._Refresh(false)
-        }
+        Picker._WheelList(delta < 0 ? -Round(-delta / 120) : Round(delta / 120))
     }
 
     ; Feeds one character into the search box the way a real keystroke would.
@@ -1519,6 +1587,7 @@ class Picker {
                 target := Picker.loaded
         }
         Picker._SelectRow(target)
+        Picker._EnsureBarsStripped()
     }
 
     static _SelectRow(n) {
@@ -1527,6 +1596,7 @@ class Picker {
         n := Max(1, Min(n, Picker.loaded))
         Picker.lv.Modify(n, "Select Focus")
         Picker.lv.Modify(n, "Vis")
+        Picker._EnsureBarsStripped()
         Picker._OnFocus()
     }
 
@@ -1586,7 +1656,7 @@ class Picker {
         Picker.lv.ModifyCol(2, 90)
         ; Column sizing re-asserts WS_VSCROLL on ListView; strip again so
         ; no bar chrome ever appears (§12.3.1).
-        Picker._StripScrollbars(Picker.lv.Hwnd)
+        Picker._EnsureBarsStripped()
         ; Mono auto-fit is recomputed on pane resize (§12.3.3).
         if Picker.previewIsMono
             Picker._ApplyMonoFit(Picker.monoText)

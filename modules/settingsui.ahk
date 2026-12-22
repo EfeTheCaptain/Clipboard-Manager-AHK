@@ -10,7 +10,7 @@
 ; Close button, or the Esc handler (and, defensively, when the owner window
 ; goes away, which can only close the owned window).
 ;
-; One control per Settings.defaults key (17). Control type follows the default:
+; One control per Settings.defaults key (18). Control type follows the default:
 ; string -> Edit, 0/1 -> Checkbox, lock_minutes -> ComboBox over
 ; Settings.lockChoices, the two percentages -> Edit restricted to 30-100 by
 ; validation. Every Edit row carries a label so the owner can tell the keys
@@ -43,15 +43,10 @@ class SettingsUi {
     ; Fixed client size (SPEC 12.5.2). Percentages are not used here on purpose:
     ; the window size is fixed, independent of the picker's size settings.
     static _W := 560
-    static _H := 640
+    static _H := 780
 
-    ; --- apply-time table from SPEC 12.5.5 -----------------------------------
-    ; Shown as a hint line in the window so the owner knows what a save does NOW
-    ; and what waits for the next launch. Declared inside the class: a static
-    ; property assigned before the class exists does not survive parsing.
-    static _LiveKeys := ["picker_width_pct", "picker_height_pct", "lock_minutes",
-        "images_folder", "image_note_mb"]
-    static _RestartKeys := ["hotkey", "start_with_windows"]
+    ; Apply timing is carried per key by Info(key) (SPEC 13.4) and shown in the
+    ; row's hover info box; the old top hint line is gone (SPEC 13.1.3).
 
     ; 0/1 flags are the only keys rendered as checkboxes. Every other numeric key
     ; (big_text_kb, search_prefix_kb, image_note_mb, duplicate_guard_seconds,
@@ -60,7 +55,13 @@ class SettingsUi {
     ; checkbox for those would hide the current value or offer a meaningless on.
     static _FlagKeys := ["hide_from_capture", "start_with_windows"]
     static _PctKeys := ["picker_width_pct", "picker_height_pct"]
+    static _FontKey := "preview_font_size"
+    static _MinFont := 10
+    static _MaxFont := 28
     static _openGui := 0
+    static _hoverRegistered := 0
+    static _tooltipShown := false
+static _hoverCb := 0
     static _IsFlag(key) {
         for k in SettingsUi._FlagKeys
             if (k = key)
@@ -73,6 +74,61 @@ class SettingsUi {
             if (k = key)
                 return true
         return false
+    }
+
+    ; Plain-English Title Case label for a key, verbatim SPEC 13.4.
+    static Label(key) {
+        switch key {
+            case "hotkey": return "Hotkey"
+            case "images_folder": return "Images Folder"
+            case "text_folder": return "Text Folder"
+            case "hide_from_capture": return "Hide From Capture"
+            case "big_text_kb": return "Big Text Size"
+            case "search_prefix_kb": return "Search Depth"
+            case "image_note_mb": return "Image Note Size"
+            case "duplicate_guard_seconds": return "Duplicate Guard"
+            case "first_rows": return "Rows Shown First"
+            case "row_lines": return "Lines Per Row"
+            case "preview_lines": return "Preview Lines"
+            case "ignore_apps": return "Ignore Apps"
+            case "start_with_windows": return "Start With Windows"
+            case "lock_minutes": return "Auto-Lock"
+            case "vault_file": return "Vault File"
+            case "picker_width_pct": return "Window Width"
+            case "picker_height_pct": return "Window Height"
+            case "preview_font_size": return "Preview Font Size"
+        }
+        return key
+    }
+
+    ; Hover info for a key: sentence + "Key: <key>." + apply timing (SPEC 13.4).
+    static Info(key) {
+        switch key {
+            case "hotkey": return "Keyboard shortcut that opens the picker. Key: hotkey. Applies next launch (registered once at startup)."
+            case "images_folder": return "Folder where copied images are saved as files. Key: images_folder. Applies at the next capture."
+            case "text_folder": return "Folder where very large text items are saved as files. Key: text_folder. Applies at its next read."
+            case "hide_from_capture": return "Keep the picker window out of screenshots and screen recordings. Key: hide_from_capture. Applies at its next read."
+            case "big_text_kb": return "Items larger than this many kilobytes are saved to the Text Folder instead of the database. Key: big_text_kb. Applies at its next read."
+            case "search_prefix_kb": return "How many kilobytes of each item are searchable. Key: search_prefix_kb. Applies at its next read."
+            case "image_note_mb": return "Image copies bigger than this many megabytes are stored as a note instead of a full image. Key: image_note_mb. Applies at the next capture."
+            case "duplicate_guard_seconds": return "Treat repeated copies within this many seconds as the same item. Key: duplicate_guard_seconds. Applies at its next read."
+            case "first_rows": return "How many rows the list loads before it needs to page. Key: first_rows. Applies at its next read."
+            case "row_lines": return "Text lines shown in each list row. Key: row_lines. Applies at its next read."
+            case "preview_lines": return "How many lines the preview pane prepares for long items. Key: preview_lines. Applies at its next read."
+            case "ignore_apps": return "Comma-separated program names whose copies are never captured. Key: ignore_apps. Applies at its next read."
+            case "start_with_windows": return "Run the tool automatically when you sign in. Key: start_with_windows. Applies next launch."
+            case "lock_minutes": return "Lock the window after this idle time. Key: lock_minutes. Applies at the next open."
+            case "vault_file": return "Path of the encrypted export file. A path, never a secret; the PIN is not stored here. Key: vault_file. Applies next launch."
+            case "picker_width_pct": return "Picker width as a percent of the screen (30" . Chr(0x2013) . "100). Key: picker_width_pct. Applies at the next open."
+            case "picker_height_pct": return "Picker height as a percent of the screen (30" . Chr(0x2013) . "100). Key: picker_height_pct. Applies at the next open."
+            case "preview_font_size": return "Text size of the reading preview (10" . Chr(0x2013) . "28). Code and table previews auto-fit to the pane width instead. Key: preview_font_size. Applies at the next open."
+        }
+        return ""
+    }
+
+    ; Light text on dark background for every row control (checkboxes included).
+    static _CtlOpts(key) {
+        return "cD8D8D8 Background2E2E2E"
     }
 
     ; ------------------------------------------------------------------ build
@@ -88,33 +144,27 @@ class SettingsUi {
         if (ownerHwnd)
             opts := "+Owner" . ownerHwnd . " " . opts
         sg := Gui(opts, "Settings")
-        sg.SetFont("s10", "Segoe UI")
+        sg.SetFont("s11", "Segoe UI")
         sg.BackColor := "2E2E2E"
+        ; Remove the resize border the group still has: the window is fixed.
+        try
+            DllCall("user32.dll\SetWindowLong", "Ptr", sg.Hwnd, "Int", -16
+                , "Ptr", DllCall("GetWindowLong", "Ptr", sg.Hwnd, "Int", -16
+                    , "Ptr") & ~0x00000200)
+        catch as e {
+        }
 
-        ; The hint line: the live / next-launch split. Static text, one line,
-        ; updated if the key list ever changes.
-        hintText := "Applies now: " . SettingsUi._LiveList()
-        hintText .= "   |   next launch: " . SettingsUi._RestartList()
-        hintText .= "   |   everything else at its next read."
-        hint := sg.AddText("x12 y8 w" . (w - 24) . " cD8D8D8", hintText)
-        hint.SetFont("s8", "Segoe UI")
-
-        ; One control per default key, in default order, one row each. A numeric
-        ; limit on the percentages is only a convenience for the user; the real
-        ; check is _Validate below, so an Edit can still hold something wrong.
-        ; 17 rows at 26 px starting at 34 end at 476, clear of the status line
+        ; 18 rows at 36 px starting at 34 end at 682, clear of the status line
         ; at h-84 and the buttons at h-46.
         ctrls := Map()
         y := 34
-        rowH := 26
+        rowH := 36
         labelW := 150
         ctlX := 18 + labelW + 6
         ctlW := w - ctlX - 18
         for key, def in Settings.defaults {
             cur := values.Has(key) ? values[key] : def
-            label := key
-            if (key = "vault_file")
-                label := "vault_file (path, not a secret)"
+            label := SettingsUi.Label(key)
             ctl := 0
             if (key = "lock_minutes") {
                 choices := []
@@ -125,15 +175,17 @@ class SettingsUi {
                 ctl.Text := Settings.IsLockChoice(cur) ? Settings.LockLabel(cur) : choices[1]
             } else if SettingsUi._IsFlag(key) {
                 ; The key IS the checkbox label, so a flag gets the whole row.
-                ctl := sg.AddCheckBox("x18 y" . y . " w" . (w - 36), key)
+                ctl := sg.AddCheckBox("x18 y" . y . " w" . (w - 36)
+                    . " " . SettingsUi._CtlOpts(key), label)
                 ctl.Value := cur ? 1 : 0
             } else {
                 ; Every remaining key is text: numbers as an editable number, so
                 ; a value outside the default is typeable; strings as plain text
                 ; (vault_file included - a path, never a secret).
-                sg.AddText("x18 y" . y . " w" . labelW . " cD8D8D8", label)
-                ctl := sg.AddEdit("x" . ctlX . " y" . y . " w" . ctlW, "" . cur)
-                ctl.SetFont("s9", "Segoe UI")
+                sg.AddText("x18 y" . y . " w" . labelW . " " . SettingsUi._CtlOpts(key), label)
+                ctl := sg.AddEdit("x" . ctlX . " y" . y . " w" . ctlW
+                    . " " . SettingsUi._CtlOpts(key), "" . cur)
+                ctl.SetFont("s11", "Segoe UI")
             }
             ctrls[key] := ctl
             y += rowH
@@ -143,18 +195,23 @@ class SettingsUi {
         ; next keystroke/save attempt. No MsgBox is ever used.
         status := sg.AddText("x18 y" . (h - 84) . " w" . (w - 36) . " cFF9A9A",
             "Changes save with Save. Closes with Close or Esc.")
-        status.SetFont("s9", "Segoe UI")
+        status.SetFont("s11", "Segoe UI")
+        sg._status := status
 
         ; Handlers are closures with fixed arguments, so they are called with the
         ; same parameter list the tests use; the Gui's own event arguments are
         ; simply ignored (the outer name wins).
-        btnSave := sg.AddButton("x" . (w - 140) . " y" . (h - 46) . " w110 h30", "Save")
+        btnSave := sg.AddButton("x" . (w - 240) . " y" . (h - 46) . " w110 h30 "
+            . SettingsUi._CtlOpts("hotkey"), "Save")
         btnSave.OnEvent("Click",
             (gBtn, gInfo) => SettingsUi._OnSave(sg, values, settingsPath, onClosed, ctrls, status))
 
-        btnClose := sg.AddButton("x" . (w - 100) . " y" . (h - 46) . " w84 h30", "Close")
+        btnClose := sg.AddButton("x" . (w - 110) . " y" . (h - 46) . " w80 h30 "
+            . SettingsUi._CtlOpts("hotkey"), "Close")
         btnClose.OnEvent("Click",
             (gBtn, gInfo) => SettingsUi._OnClose(sg, values, onClosed, ctrls, status))
+        sg._btnSave := btnSave
+        sg._btnClose := btnClose
 
         ; Esc closes like Close. No other key handling: Esc in the picker is the
         ; picker's job and must not reach a closed settings window.
@@ -169,22 +226,93 @@ class SettingsUi {
 
         sg._ctl := ctrls
         sg._status := status
-        sg._hint := hint
-        sg._hintText := hintText
+        sg._hint := 0
+        sg._hintText := ""
         sg._values := values
         sg._settingsPath := settingsPath
         sg._onClosed := onClosed
         sg._ownerHwnd := ownerHwnd
+        ; Real client-space rects of every row control, read from the live
+        ; controls once the window exists; _HoverTextFor hit-tests these.
+        sg._controls := Map()
+        for key, ctl in ctrls
+            sg._controls[key] := [SettingsUi._RectOf(ctl, "x"), SettingsUi._RectOf(ctl, "y"),
+                SettingsUi._RectOf(ctl, "w"), SettingsUi._RectOf(ctl, "h")]
         return sg
     }
 
-    ; --- hint text -----------------------------------------------------------
-    static _LiveList() {
-        return "picker_width_pct, picker_height_pct (next open), lock_minutes (next ShowWindow), images_folder, image_note_mb (next capture)"
+    ; The stored rect of one control in window coordinates (x, y, w, h), or
+    ; [0,0,0,0] when the window has not laid the control out yet.
+    static _RectOf(ctl, part) {
+        if !IsObject(ctl)
+            return 0
+        try {
+            ctl.GetPos(&rx, &ry, &rw, &rh)
+        } catch as e {
+            return 0
+        }
+        if (part = "x")
+            return rx
+        if (part = "y")
+            return ry
+        if (part = "w")
+            return rw
+        if (part = "h")
+            return rh
+        return 0
     }
 
-    static _RestartList() {
-        return "hotkey (registered once at startup), start_with_windows"
+    ; Pure seam: the info text for a client-space point, or "" when the point is
+    ; over no stored row control. Also used by the WM_MOUSEMOVE handler.
+    static _HoverTextFor(cx, cy) {
+        if !IsObject(SettingsUi._openGui) || !IsObject(SettingsUi._openGui._controls)
+            return ""
+        gui := SettingsUi._openGui
+        for key, r in gui._controls {
+            if (cx >= r[1] && cx < r[1] + r[3] && cy >= r[2] && cy < r[2] + r[4])
+                return SettingsUi.Info(key)
+        }
+        return ""
+    }
+
+    ; WM_MOUSEMOVE (process-global in AHK v2, so filter inside): only when the
+    ; open settings window is visible and the message came from it or one of
+    ; its child controls. Shows one ToolTip with the info for the row under
+    ; the pointer, clears it otherwise.
+    static _OnMouseMove(wParam, lParam, msg, hwnd) {
+        SettingsUi._ClearHoverTip()
+        gui := SettingsUi._openGui
+        if !IsObject(gui) || !DllCall("user32.dll\IsWindowVisible", "Ptr", gui.Hwnd)
+            return
+        root := DllCall("user32.dll\GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+        if (root != gui.Hwnd)
+            return
+        pt := Buffer(8, 0)
+        if !DllCall("user32.dll\GetCursorPos", "Ptr", pt.Ptr)
+            return
+        DllCall("user32.dll\ScreenToClient", "Ptr", gui.Hwnd, "Ptr", pt.Ptr)
+        txt := SettingsUi._HoverTextFor(NumGet(pt, 0, "Int"), NumGet(pt, 4, "Int"))
+        if (txt != "") {
+            ToolTip(txt)
+            SettingsUi._tooltipShown := true
+        }
+    }
+
+    ; One tooltip at a time: clears the info box when the pointer leaves a row,
+    ; the settings window, or moves to another window of this process.
+    static _ClearHoverTip() {
+        if SettingsUi._tooltipShown {
+            ToolTip()
+            SettingsUi._tooltipShown := false
+        }
+    }
+
+    static _UnregisterHover() {
+        try if IsObject(SettingsUi._hoverCb)
+            OnMessage(0x0200, SettingsUi._hoverCb, 0)
+        try ToolTip()
+        SettingsUi._hoverRegistered := 0
+        SettingsUi._tooltipShown := false
     }
 
     ; --- reading controls ----------------------------------------------------
@@ -238,20 +366,28 @@ class SettingsUi {
             raw := SettingsUi._Raw(ctl)
             if (key = "lock_minutes") {
                 if !Settings.IsLockChoice(SettingsUi._ChoiceToMinutes(raw)) {
-                    msg := "lock_minutes is not one of " . Settings.LockChoicesText()
+                    msg := SettingsUi.Label(key) . " (" . key . "): must be one of "
+                        . Settings.LockChoicesText()
                     problems.Push(msg . " (you picked [" . raw . "]).")
                 }
                 continue
             }
             if (Type(def) = "Integer" || Type(def) = "Float") {
                 if !RegExMatch(raw, "^-?\d+$") {
-                    problems.Push(key . " must be a whole number (got [" . raw . "]).")
+                    problems.Push(SettingsUi.Label(key) . " (" . key
+                        . "): must be a whole number (got [" . raw . "]).")
                     continue
                 }
-                if SettingsUi._IsPct(key) {
+                if (SettingsUi._IsPct(key)) {
                     n := Integer(raw)
                     if (n < 30 || n > 100)
-                        problems.Push(key . " must be between 30 and 100 (got " . n . ").")
+                        problems.Push(SettingsUi.Label(key) . " ("
+                            . key . "): must be between 30 and 100 (got " . n . ").")
+                } else if (key = SettingsUi._FontKey) {
+                    n := Integer(raw)
+                    if (n < SettingsUi._MinFont || n > SettingsUi._MaxFont)
+                        problems.Push(SettingsUi.Label(key) . " ("
+                            . key . "): must be between 10 and 28 (got " . n . ").")
                 }
             }
             ; string defaults: any text is accepted, including an empty vault path
@@ -347,9 +483,10 @@ class SettingsUi {
     ; Every exit path calls this, so the product always clears Picker.settingsOpen
     ; and the click-outside dismissal cannot stay disabled.
     static _RunClosed(onClosed) {
+        SettingsUi._UnregisterHover()
         SettingsUi._openGui := 0
-        if IsObject(onClosed) && HasMethod(onClosed, "Call")
-            onClosed.Call()
+        if IsObject(onClosed)
+            onClosed()
     }
 
     ; Closes the live settings window immediately (picker lock/hide path calls
@@ -359,6 +496,7 @@ class SettingsUi {
         sg := SettingsUi._openGui
         if !IsObject(sg)
             return false
+        SettingsUi._UnregisterHover()
         SettingsUi._openGui := 0
         try {
             if DllCall("user32.dll\IsWindow", "Ptr", sg.Hwnd)
@@ -389,7 +527,15 @@ class SettingsUi {
     ; Builds the window hidden and returns the Gui; nothing is shown and no
     ; callback runs until the owner explicitly saves/closes. Tests use this.
     static Build(ownerHwnd, values, settingsPath, onClosed := 0) {
-        return SettingsUi._Build(ownerHwnd, values, settingsPath, onClosed)
+        sg := SettingsUi._Build(ownerHwnd, values, settingsPath, onClosed)
+        SettingsUi._openGui := sg
+        if !IsObject(sg)
+            return sg
+        SettingsUi._UnregisterHover()
+        SettingsUi._hoverCb := ObjBindMethod(SettingsUi, "_OnMouseMove")
+        OnMessage(0x0200, SettingsUi._hoverCb)
+        SettingsUi._hoverRegistered := 1
+        return sg
     }
 
     ; Product entry point: builds then shows on the picker's monitor. The GUI is
@@ -399,8 +545,14 @@ class SettingsUi {
     static Open(ownerHwnd, values, settingsPath, onClosed := 0) {
         if (IsObject(SettingsUi._openGui) && DllCall("user32.dll\IsWindow", "Ptr", SettingsUi._openGui.Hwnd))
             return 0
-        sg := SettingsUi.Build(ownerHwnd, values, settingsPath, onClosed)
+        sg := SettingsUi._Build(ownerHwnd, values, settingsPath, onClosed)
         SettingsUi._openGui := sg
+        if !IsObject(sg)
+            return 0
+        SettingsUi._UnregisterHover()
+        SettingsUi._hoverCb := ObjBindMethod(SettingsUi, "_OnMouseMove")
+        OnMessage(0x0200, SettingsUi._hoverCb)
+        SettingsUi._hoverRegistered := 1
         sg.Show("w" . SettingsUi._W . " h" . SettingsUi._H . " NoActivate")
         gx := 0
         gy := 0
