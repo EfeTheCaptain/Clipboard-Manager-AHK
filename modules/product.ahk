@@ -178,10 +178,34 @@ class Product {
     ; everything else is the card layer's job. Callers pass text in, so this can
     ; be tested with synthetic input and never touches the clipboard.
     ; Returns {status, id, kind}.
-    static IntakeText(text, sourceApp := "", sourceTitle := "", hasHtml := false, hasSpreadsheet := false) {
+    static IntakeText(text, sourceApp := "", sourceTitle := "", hasHtml := false, hasSpreadsheet := false, bigTextKb := 0, saveTextFn := 0) {
         if (text = "")
             return {status: "skipped_empty", id: 0, kind: ""}
         kind := Kinds.Detect(text, false, hasHtml, hasSpreadsheet)
+        ; A big text is kept as a file so a multi-megabyte copy does not sit in
+        ; the database and every later query. The fingerprint still comes from the
+        ; tidy text, so a file-backed copy and a small copy of the same text are
+        ; the same card. If the save or the insert fails, fall back to a plain row
+        ; (and remove the orphan file we just wrote).
+        if (bigTextKb > 0 && saveTextFn && StrLen(text) > bigTextKb * 1024) {
+            fp := Kinds.FingerprintText(text, kind)
+            saved := {ok: false, ref: ""}
+            try saved := saveTextFn.Call(text)
+            if (saved.ok && saved.ref != "") {
+                r := {status: "error", id: 0}
+                try r := Cards.Add(text, kind, sourceApp, sourceTitle, Map("fp", fp, "asFile", true, "path", saved.ref))
+                if (r.status = "inserted" || r.status = "refreshed") {
+                    ; A refreshed duplicate already counted this copy: delete
+                    ; the freshly written file, the existing row keeps its bytes.
+                    if (r.status != "inserted")
+                        try FileDelete(saved.ref)
+                    return {status: r.status, id: r.id, kind: kind}
+                }
+                ; The file-backed row did not land: drop the orphan file and
+                ; fall through to the inline row below so the copy is not lost.
+                try FileDelete(saved.ref)
+            }
+        }
         r := Cards.Add(text, kind, sourceApp, sourceTitle)
         return {status: r.status, id: r.id, kind: kind}
     }

@@ -85,7 +85,7 @@ class Recall {
         ; An image note (too large to save) has kind "image" and no path; it is
         ; still an image, and _PlaceImage refuses it by name rather than placing
         ; an empty text card.
-        if (Trim(MapGet(full, "text_content", "")) = "")
+        if (Trim(Cards.ItemText(full)) = "")
             return "empty"
         return "text"
     }
@@ -98,7 +98,7 @@ class Recall {
         return {
             ok: status = "text",
             status: status,
-            text: (status = "text") ? full["text_content"] : "",
+            text: (status = "text") ? Cards.ItemText(full) : "",
             imagePath: (status = "image" && full.Has("image_path")) ? full["image_path"] : "",
             kind: (IsObject(full) && full is Map) ? MapGet(full, "kind", "") : "",
             id: id

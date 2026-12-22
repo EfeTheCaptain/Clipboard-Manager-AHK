@@ -59,7 +59,13 @@ DeletePayload(ref) {
 ; says a copy was lost instead of claiming it was stored.
 CaptureProductText(text, hasHtml := false, hasSpreadsheet := false) {
     global usingVault
-    r := Product.IntakeText(text, "", "", hasHtml, hasSpreadsheet)
+    global load
+    bigKb := load.values.Has("big_text_kb") ? load.values["big_text_kb"] : 0
+    ; A vault run never writes big text to a plaintext file: the whole point of
+    ; the vault is that no copy survives unsealed on disk. Passing 0 keeps the
+    ; text inside the sealed database instead.
+    saveFn := usingVault ? 0 : SaveTextFile
+    r := Product.IntakeText(text, "", "", hasHtml, hasSpreadsheet, bigKb, saveFn)
     if (usingVault && r.id)
         SecureStore.MarkDirty()
     return r
@@ -114,6 +120,39 @@ SavePicture(png, len, fp := "") {
         if !f
             return {ok: false, ref: "", reason: "cannot create " path}
         try f.RawWrite(png, len)
+        finally f.Close()
+        return {ok: true, ref: path}
+    } catch as e {
+        return {ok: false, ref: "", reason: e.Message}
+    }
+}
+
+; Writes a big text copy to a plaintext file and returns {ok, ref}. This is the
+; plaintext counterpart of SavePicture and is never called in vault mode (the
+; caller passes 0 instead), because a vault run must not leave an unsealed copy
+; on disk. The text folder is created if missing; a failure is returned, not
+; thrown, so IntakeText can fall back to an ordinary row. The name carries the
+; process id and a collision counter so two saves in the same second cannot
+; overwrite each other's file.
+SaveTextFile(text) {
+    global load
+    folder := load.values.Has("text_folder") ? load.values["text_folder"] : "ClipboardText"
+    if !RegExMatch(folder, "^(?:[A-Za-z]:\\|\\\\|/)")
+        folder := A_ScriptDir . "\" folder
+    try {
+        if !DirExist(folder)
+            DirCreate(folder)
+        stamp := FormatTime(, "yyyyMMdd_HHmmss") "_" Format("{:08x}", DllCall("kernel32.dll\GetCurrentProcessId", "UInt"))
+        path := folder . "\" . stamp . ".txt"
+        n := 2
+        while FileExist(path) {
+            path := folder . "\" . stamp . "_" . n . ".txt"
+            n++
+        }
+        f := FileOpen(path, "w", "UTF-8-RAW")
+        if !f
+            return {ok: false, ref: "", reason: "cannot create " path}
+        try f.Write(text)
         finally f.Close()
         return {ok: true, ref: path}
     } catch as e {

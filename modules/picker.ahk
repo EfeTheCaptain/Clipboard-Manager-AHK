@@ -55,6 +55,13 @@ class Picker {
     static previewIsMono := false
     static themeRefusals := []
     static previewFontSize := 14
+    ; Rows of preview text kept from the item's own text (ConfigurePreviewLines).
+    static previewLines := 30
+    ; Extra pixels between thumbnail rows, added to the image list cell height
+    ; and to each letterboxed bitmap (ConfigureRowGap).
+    static rowGap := 0
+    ; SetWindowDisplayAffinity: keep the window out of screen capture when true.
+    static hideFromCapture := false
     static widthPct := 85
     static heightPct := 80
     static settingsOpen := false
@@ -119,6 +126,9 @@ class Picker {
             sz := Picker._SizeForWork(sw, sh, Picker.widthPct, Picker.heightPct)
             Picker.gui.Show("w" sz.w " h" sz.h)
         }
+        ; Hide-from-capture must be applied before the first paint of a visible
+        ; window; ignored (returns 0) where the OS does not support it.
+        try Picker._ApplyCaptureAffinity(Picker.gui.Hwnd)
         ; The tab strip cannot be laid out before Show(): a window that was never
         ; shown reports a 0x0 client area, so the strip would keep its build-time
         ; geometry on the first paint.
@@ -247,6 +257,51 @@ class Picker {
         }
     }
 
+    ; Builds the shared thumbnail ImageList: a cell of 52 x (52 + rowGap) so a
+    ; row gap needs no extra control, slot 1 filled with the theme-colored
+    ; placeholder, then the slot bookkeeping reset. Separate from _Build because
+    ; a row-gap change has to rebuild the list without rebuilding the window.
+    static _CreateThumbList() {
+        cy := 52 + Picker.rowGap
+        Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 52, "Int", cy, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
+        hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+        hdcMem := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+        phBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", 52, "Int", cy, "Ptr")
+        oldBmp := DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", phBmp, "Ptr")
+        br := DllCall("gdi32\CreateSolidBrush", "UInt", 0x323232, "Ptr")
+        rc := Buffer(16, 0)
+        NumPut("Int", 0, rc, 0)
+        NumPut("Int", 0, rc, 4)
+        NumPut("Int", 52, rc, 8)
+        NumPut("Int", cy, rc, 12)
+        DllCall("user32\FillRect", "Ptr", hdcMem, "Ptr", rc.Ptr, "Ptr", br)
+        DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", oldBmp, "Ptr")
+        DllCall("gdi32\DeleteObject", "Ptr", br)
+        DllCall("gdi32\DeleteDC", "Ptr", hdcMem)
+        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
+        DllCall("comctl32\ImageList_Add", "Ptr", Picker.thumbIL, "Ptr", phBmp, "Ptr", 0)
+        DllCall("gdi32\DeleteObject", "Ptr", phBmp)
+        Picker.slotOwner := Map()
+        if (Picker.thumbCache)
+            Picker.thumbCache.Clear()
+        Picker.thumbSlot := 2
+    }
+
+    ; Swaps in a new image list for the live control (row-gap change) and
+    ; re-renders, so every thumbnail is letterboxed at the new cell height.
+    static _RebuildThumbList() {
+        if (!Picker.gui || !IsObject(Picker.lv))
+            return
+        if Picker.thumbIL {
+            DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.thumbIL)
+            Picker.thumbIL := 0
+        }
+        Picker._CreateThumbList()
+        Picker.lv.SetImageList(Picker.thumbIL, 1)
+        if DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
+            Picker._Refresh(true)
+    }
+
     ; ------------------------------------------------------------------ build
     static _Build() {
         if Picker.gui
@@ -306,12 +361,13 @@ class Picker {
         ; reparented into a page: the tabs act as a selector strip, and the same
         ; list stays visible whichever tab is selected. This is also what keeps
         ; memory flat, because switching tabs never builds a second control.
-        ; Image thumbnails: one 40x40 ImageList shared by every row. Slot 1 is
-        ; a theme-colored placeholder; slots 2..65 hold up to 64 thumbnails, and
-        ; slotOwner tracks which card owns a slot so a replaced slot forgets it.
-        Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 52, "Int", 52, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
+        ; Image thumbnails: one ImageList shared by every row, cell 52 wide by
+        ; 52 + rowGap tall. Slot 1 is a theme-colored placeholder; slots 2..65
+        ; hold up to 64 thumbnails, and slotOwner tracks which card owns a slot
+        ; so a replaced slot forgets it. _CreateThumbList also resets that state.
+        Picker._CreateThumbList()
         Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi -Hdr Background323232 cD8D8D8", ["Item", "Age"])
-        Picker.lv.SetImageList(Picker.thumbIL, 0)
+        Picker.lv.SetImageList(Picker.thumbIL, 1)
         ; Column budget reserves visible vertical scrollbar (SM_CXVSCROLL)
         ; and ListView borders (2 x SM_CXEDGE) so horizontal bar never
         ; needed; _OnSize refits same formula on resize.
@@ -332,24 +388,6 @@ class Picker {
         Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
         Picker.thumbCache := ThumbCache()
         Picker.previewCache := ThumbPreviewCache()
-        Picker.slotOwner := Map()
-        hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
-        hdcMem := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
-        phBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", 52, "Int", 52, "Ptr")
-        oldBmp := DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", phBmp, "Ptr")
-        br := DllCall("gdi32\CreateSolidBrush", "UInt", 0x323232, "Ptr")
-        rc := Buffer(16, 0)
-        NumPut("Int", 0, rc, 0)
-        NumPut("Int", 0, rc, 4)
-        NumPut("Int", 52, rc, 8)
-        NumPut("Int", 52, rc, 12)
-        DllCall("user32\FillRect", "Ptr", hdcMem, "Ptr", rc.Ptr, "Ptr", br)
-        DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", oldBmp, "Ptr")
-        DllCall("gdi32\DeleteObject", "Ptr", br)
-        DllCall("gdi32\DeleteDC", "Ptr", hdcMem)
-        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
-        DllCall("comctl32\ImageList_Add", "Ptr", Picker.thumbIL, "Ptr", phBmp, "Ptr", 0)
-        DllCall("gdi32\DeleteObject", "Ptr", phBmp)
 
         ; An Edit control in AHK v2 is always multiline; there is no
         ; "Multiline" option, and passing one is an "Invalid option" error.
@@ -476,6 +514,50 @@ class Picker {
          }
      }
  
+    ; Rows per page (List view pageSize); re-renders the list when visible.
+    static ConfigurePageSize(n) {
+        n := Integer(n)
+        if (n < 1)
+            n := 1
+        if (n > 2000)
+            n := 2000
+        changed := (Picker.pageSize != n)
+        Picker.pageSize := n
+        if (changed && IsObject(Picker.gui) && DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd))
+            Picker._Refresh(true)
+    }
+
+    ; Preview rows kept from the item's own text.
+    static ConfigurePreviewLines(n) {
+        n := Integer(n)
+        if (n < 5)
+            n := 5
+        if (n > 500)
+            n := 500
+        Picker.previewLines := n
+    }
+
+    ; Extra pixels between rows; rebuilds the image list at the new cell height.
+    static ConfigureRowGap(px) {
+        px := Integer(px)
+        if (px < 0)
+            px := 0
+        if (px > 40)
+            px := 40
+        Picker.rowGap := px
+        if IsObject(Picker.gui) && IsObject(Picker.lv)
+            Picker._RebuildThumbList()
+    }
+
+    ; WDA_EXCLUDEFROMCAPTURE (0x11) when true, WDA_NONE (0) otherwise.
+    static ConfigureHideFromCapture(flag) {
+        Picker.hideFromCapture := flag ? true : false
+    }
+
+    static _ApplyCaptureAffinity(hwnd) {
+        return DllCall("user32\SetWindowDisplayAffinity", "Ptr", hwnd, "UInt", Picker.hideFromCapture ? 0x11 : 0)
+    }
+
     ; Whole-row wheel (SPEC 14.1.4, recorded variant B): list's own
     ; WM_VSCROLL (0x0115) with SB_LINEDOWN (1) / SB_LINEUP (0), three times
     ; per notch, moves top index exactly +3 / -3. Pixel LVM_SCROLL was
@@ -795,7 +877,7 @@ class Picker {
                         else if (row.Has("image_path")) {
                             lp := Picker.imageLoader.Call(row["image_path"])
                             if (IsObject(lp) && lp.ok) {
-                                lb := Thumb.Letterbox(lp.png, lp.len, 52, 0x323232)
+                                lb := Thumb.Letterbox(lp.png, lp.len, 52, 0x323232, 52 + Picker.rowGap)
                                 if (lb.ok) {
                                     slot := Picker.thumbSlot
                                     if (Picker.slotOwner.Has(slot)) {
@@ -1045,7 +1127,7 @@ class Picker {
         ; everything else (text/list/web/link/image notes) the wrapped prose
         ; Edit. The stored text itself is never rewritten.
         kind := full.Has("kind") ? full["kind"] : ""
-        text := Fmt.Preview(full, full["text_content"], 30)
+        text := Fmt.Preview(full, Cards.ItemText(full), Picker.previewLines)
         Picker._HidePicture()
         if (kind = "code" || kind = "table") {
             Picker.previewIsMono := true

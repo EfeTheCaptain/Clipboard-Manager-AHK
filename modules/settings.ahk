@@ -45,7 +45,7 @@ class Settings {
         "image_note_mb", 10,
         "duplicate_guard_seconds", 1,
         "first_rows", 100,
-        "row_lines", 2,
+        "row_gap", 0,
         "preview_lines", 30,
         "ignore_apps", "Photoshop.exe",
         "start_with_windows", 0,
@@ -62,6 +62,21 @@ class Settings {
     ; because "lock after 7 minutes" was never agreed and a silent clamp would
     ; hide that the file says something the tool does not do.
     static lockChoices := [60, 150, 240, 360, 720, 0]
+
+    ; Closed ranges for the slice-15 numeric keys. A value outside its range is
+    ; refused and replaced by the default, like the percentage and font checks
+    ; below. first_rows 1..2000, preview_lines 5..500 and row_gap 0..40 are the
+    ; spec's own clamps (SPEC 15.2, 15.3, 15.4); the ceilings on the other
+    ; three are sanity caps only (0 = off for big_text_kb and the guard;
+    ; search_prefix_kb has a 1 KB floor from SPEC 15.5).
+    static ranges := Map(
+        "first_rows", [1, 2000],
+        "preview_lines", [5, 500],
+        "row_gap", [0, 40],
+        "big_text_kb", [0, 102400],
+        "search_prefix_kb", [1, 1024],
+        "duplicate_guard_seconds", [0, 3600]
+    )
 
     ; Human wording for a choice, used by the report so the number is never the
     ; only thing the owner sees.
@@ -150,6 +165,14 @@ class Settings {
                 problems.Push(Format("{} = [{}] is outside 10-28; using {}.",
                     key, val, Settings.defaults[key]))
                 values[key] := Settings.defaults[key]
+            }
+            if Settings.ranges.Has(key) {
+                rr := Settings.ranges[key]
+                if (parsed < rr[1] || parsed > rr[2]) {
+                    problems.Push(Format("{} = [{}] is outside {}-{}; using {}.",
+                        key, val, rr[1], rr[2], Settings.defaults[key]))
+                    values[key] := Settings.defaults[key]
+                }
             }
         }
         return {values: values, problems: problems, path: path}

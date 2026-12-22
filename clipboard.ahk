@@ -55,6 +55,7 @@ global load
 #Include %A_ScriptDir%\modules\deliver.ahk
 #Include %A_ScriptDir%\modules\store.ahk
 #Include %A_ScriptDir%\modules\store_wiring.ahk
+#Include %A_ScriptDir%\modules\startup.ahk
 
 ; ------------------------------------------------------------------ own errors
 ; A clipboard tool that dies with a dialog is worse than one that logs and stops.
@@ -134,6 +135,66 @@ if !SingleInstance.TryAcquire() {
         . "Press your hotkey (Win+V by default) to open its window.", "Clipboard", "Iconi T3")
     ExitApp(0)
 }
+
+; ------------------------------------------------- settings -> runtime wiring
+; The settings window edits load.values in place and then calls
+; ClearSettingsFlag (through SettingsUi's onClosed). appliedKeys remembers what
+; was last pushed into the layers, so a save only touches changed keys.
+appliedKeys := Map()
+
+ApplySettingsToRuntime() {
+    global load, appliedKeys
+    v := load.values
+    needRefresh := false
+    sp := v.Has("search_prefix_kb") ? v["search_prefix_kb"] : 100
+    if !appliedKeys.Has("search_prefix_kb") || appliedKeys["search_prefix_kb"] != sp {
+        SQLiteTest.ConfigureSearchPrefix(sp)
+        if SQLiteTest.db {
+            try SQLiteTest.SyncSearchPrefixes()
+        }
+        appliedKeys["search_prefix_kb"] := sp
+    }
+    fr := v.Has("first_rows") ? v["first_rows"] : 100
+    if !appliedKeys.Has("first_rows") || appliedKeys["first_rows"] != fr {
+        appliedKeys["first_rows"] := fr
+        Picker.ConfigurePageSize(fr)
+    }
+    pl := v.Has("preview_lines") ? v["preview_lines"] : 30
+    if !appliedKeys.Has("preview_lines") || appliedKeys["preview_lines"] != pl {
+        appliedKeys["preview_lines"] := pl
+        Picker.ConfigurePreviewLines(pl)
+        needRefresh := true
+    }
+    rg := v.Has("row_gap") ? v["row_gap"] : 0
+    if !appliedKeys.Has("row_gap") || appliedKeys["row_gap"] != rg {
+        appliedKeys["row_gap"] := rg
+        Picker.ConfigureRowGap(rg)
+    }
+    hf := v.Has("hide_from_capture") ? v["hide_from_capture"] : 1
+    if !appliedKeys.Has("hide_from_capture") || appliedKeys["hide_from_capture"] != hf {
+        appliedKeys["hide_from_capture"] := hf
+        Picker.ConfigureHideFromCapture(hf ? true : false)
+    }
+    dg := v.Has("duplicate_guard_seconds") ? v["duplicate_guard_seconds"] : 1
+    if !appliedKeys.Has("duplicate_guard_seconds") || appliedKeys["duplicate_guard_seconds"] != dg {
+        appliedKeys["duplicate_guard_seconds"] := dg
+        Capture.ConfigureGuard(dg)
+    }
+    ia := v.Has("ignore_apps") ? v["ignore_apps"] : "Photoshop.exe"
+    if !appliedKeys.Has("ignore_apps") || appliedKeys["ignore_apps"] != ia {
+        appliedKeys["ignore_apps"] := ia
+        Capture.ConfigureIgnoreApps(ia)
+    }
+    sw := v.Has("start_with_windows") ? v["start_with_windows"] : 0
+    if !appliedKeys.Has("start_with_windows") || appliedKeys["start_with_windows"] != sw {
+        appliedKeys["start_with_windows"] := sw
+        Startup.Apply(sw ? true : false)
+    }
+    if (needRefresh && IsObject(Picker.gui) && DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd))
+        Picker._Refresh(true)
+}
+
+ApplySettingsToRuntime()
 
 ; -------------------------------------------------------------- database/store
 ; Two storage shapes, chosen by vault_file in settings.ini:
@@ -345,6 +406,7 @@ OpenPickerSettings() {
 
 ClearSettingsFlag() {
     Picker.settingsOpen := false
+    ApplySettingsToRuntime()
 }
 
 ClosePickerSettings() {

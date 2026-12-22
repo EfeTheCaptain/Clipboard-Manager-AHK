@@ -50,7 +50,7 @@ class SettingsUi {
 
     ; 0/1 flags are the only keys rendered as checkboxes. Every other numeric key
     ; (big_text_kb, search_prefix_kb, image_note_mb, duplicate_guard_seconds,
-    ; first_rows, row_lines, preview_lines, both percentages) is an Edit, so the
+    ; first_rows, row_gap, preview_lines, both percentages) is an Edit, so the
     ; owner types a number and _Validate decides the acceptable range. A
     ; checkbox for those would hide the current value or offer a meaningless on.
     static _FlagKeys := ["hide_from_capture", "start_with_windows"]
@@ -61,6 +61,8 @@ class SettingsUi {
     static _openGui := 0
     static _hoverRegistered := 0
     static _tooltipShown := false
+    static _hoverKey := ""
+    static _hoverShows := 0
     static _hoverCb := 0
     static _filePickFn := 0
     static _exportFn := 0
@@ -87,11 +89,11 @@ class SettingsUi {
             case "text_folder": return "Text Folder"
             case "hide_from_capture": return "Hide From Capture"
             case "big_text_kb": return "Big Text Size"
-            case "search_prefix_kb": return "Search Depth"
-            case "image_note_mb": return "Image Note Size"
+            case "search_prefix_kb": return "Search Depth (KB)"
+            case "image_note_mb": return "Image Note Size (MB)"
             case "duplicate_guard_seconds": return "Duplicate Guard"
             case "first_rows": return "Rows Shown First"
-            case "row_lines": return "Lines Per Row"
+            case "row_gap": return "Row Gap"
             case "preview_lines": return "Preview Lines"
             case "ignore_apps": return "Ignore Apps"
             case "start_with_windows": return "Start With Windows"
@@ -109,17 +111,17 @@ class SettingsUi {
         switch key {
             case "hotkey": return "Keyboard shortcut that opens the picker. Key: hotkey. Applies next launch (registered once at startup)."
             case "images_folder": return "Folder where copied images are saved as files. Key: images_folder. Applies at the next capture."
-            case "text_folder": return "Folder where very large text items are saved as files. Key: text_folder. Applies at its next read."
-            case "hide_from_capture": return "Keep the picker window out of screenshots and screen recordings. Key: hide_from_capture. Applies at its next read."
-            case "big_text_kb": return "Items larger than this many kilobytes are saved to the Text Folder instead of the database. Key: big_text_kb. Applies at its next read."
-            case "search_prefix_kb": return "How many kilobytes of each item are searchable. Key: search_prefix_kb. Applies at its next read."
+            case "text_folder": return "Folder where very large text items are saved as files. A relative name is next to the app. Key: text_folder. Applies at the next capture."
+            case "hide_from_capture": return "Keep the picker window out of screenshots and screen recordings. Key: hide_from_capture. Applies at the next open."
+            case "big_text_kb": return "Text items bigger than this many kilobytes are saved as files in the Text Folder instead of inside the database (0 keeps everything in the database). Key: big_text_kb. Applies at the next capture."
+            case "search_prefix_kb": return "How many kilobytes of each item search looks through; text past this depth is not found by search. Key: search_prefix_kb. Applies at the next search."
             case "image_note_mb": return "Image copies bigger than this many megabytes are stored as a note instead of a full image. Key: image_note_mb. Applies at the next capture."
-            case "duplicate_guard_seconds": return "Treat repeated copies within this many seconds as the same item. Key: duplicate_guard_seconds. Applies at its next read."
-            case "first_rows": return "How many rows the list loads before it needs to page. Key: first_rows. Applies at its next read."
-            case "row_lines": return "Text lines shown in each list row. Key: row_lines. Applies at its next read."
-            case "preview_lines": return "How many lines the preview pane prepares for long items. Key: preview_lines. Applies at its next read."
-            case "ignore_apps": return "Comma-separated program names whose copies are never captured. Key: ignore_apps. Applies at its next read."
-            case "start_with_windows": return "Run the tool automatically when you sign in. Key: start_with_windows. Applies next launch."
+            case "duplicate_guard_seconds": return "Copies of exactly the same text repeated within this many seconds are ignored instead of being counted again (0 turns this off). Key: duplicate_guard_seconds. Applies at the next capture."
+            case "first_rows": return "How many rows the list loads before it needs to page. Key: first_rows. Applies at the next list refresh."
+            case "row_gap": return "Extra vertical space, in pixels, added between list rows (0" . Chr(0x2013) . "40). Key: row_gap. Applies at the next open."
+            case "preview_lines": return "How many lines the preview pane prepares for long items before it shows '... +N more lines'. Key: preview_lines. Applies to the next selected item."
+            case "ignore_apps": return "Program names whose copies are never captured. Separate several names with commas (spaces, semicolons or | also work); .exe is optional. Key: ignore_apps. Applies at the next capture."
+            case "start_with_windows": return "Run the tool automatically when you sign in. Key: start_with_windows. Applies at the next sign-in."
             case "lock_minutes": return "Lock the window after this idle time. Key: lock_minutes. Applies at the next open."
             case "vault_file": return "Path of the encrypted export file. A path, never a secret; the PIN is not stored here. Key: vault_file. Applies next launch."
             case "picker_width_pct": return "Picker width as a percent of the screen (30" . Chr(0x2013) . "100). Key: picker_width_pct. Applies at the next open."
@@ -162,6 +164,7 @@ class SettingsUi {
         ; 18 rows at 36 px starting at 34 end at 682, clear of the status line
         ; at h-84 and the buttons at h-46.
         ctrls := Map()
+        rowRects := Map()
         y := 34
         rowH := 36
         labelW := 150
@@ -193,6 +196,7 @@ class SettingsUi {
                 ctl.SetFont("s11", "Segoe UI")
             }
             ctrls[key] := ctl
+            rowRects[key] := [12, y, w - 24, rowH]
             y += rowH
         }
 
@@ -247,12 +251,9 @@ class SettingsUi {
         sg._settingsPath := settingsPath
         sg._onClosed := onClosed
         sg._ownerHwnd := ownerHwnd
-        ; Real client-space rects of every row control, read from the live
-        ; controls once the window exists; _HoverTextFor hit-tests these.
-        sg._controls := Map()
-        for key, ctl in ctrls
-            sg._controls[key] := [SettingsUi._RectOf(ctl, "x"), SettingsUi._RectOf(ctl, "y"),
-                SettingsUi._RectOf(ctl, "w"), SettingsUi._RectOf(ctl, "h")]
+        ; Row-band rects (label + control), captured before the controls are
+        ; moved; _HoverTextFor hit-tests these.
+        sg._controls := rowRects
         sg._controls["export"] := [SettingsUi._RectOf(btnExport, "x"), SettingsUi._RectOf(btnExport, "y"),
             SettingsUi._RectOf(btnExport, "w"), SettingsUi._RectOf(btnExport, "h")]
         sg._controls["import"] := [SettingsUi._RectOf(btnImport, "x"), SettingsUi._RectOf(btnImport, "y"),
@@ -281,45 +282,71 @@ class SettingsUi {
         return 0
     }
 
-    ; Pure seam: the info text for a client-space point, or "" when the point is
-    ; over no stored row control. Also used by the WM_MOUSEMOVE handler.
-    static _HoverTextFor(cx, cy) {
+    static _HoverKeyFor(cx, cy) {
         if !IsObject(SettingsUi._openGui) || !IsObject(SettingsUi._openGui._controls)
             return ""
         gui := SettingsUi._openGui
         for key, r in gui._controls {
             if (cx >= r[1] && cx < r[1] + r[3] && cy >= r[2] && cy < r[2] + r[4])
-                return SettingsUi.Info(key)
+                return key
         }
         return ""
     }
 
+    ; Pure seam: the info text for a client-space point, or "" when the point is
+    ; over no stored row control. Also used by the WM_MOUSEMOVE handler.
+    static _HoverTextFor(cx, cy) {
+        k := SettingsUi._HoverKeyFor(cx, cy)
+        return (k = "") ? "" : SettingsUi.Info(k)
+    }
+
+    ; Decision seam for the hover info box: show the tooltip only when the
+    ; hovered key changed (or was cleared), so repeated moves inside one row
+    ; keep the existing tooltip. Returns true when it was (re)shown.
+    static _ShowHover(k, sx, sy) {
+        if (k = "") {
+            SettingsUi._ClearHoverTip()
+            return false
+        }
+        if (k = SettingsUi._hoverKey && SettingsUi._tooltipShown)
+            return false
+        SettingsUi._hoverKey := k
+        ToolTip(SettingsUi.Info(k), sx + 14, sy + 20)
+        SettingsUi._hoverShows += 1
+        SettingsUi._tooltipShown := true
+        return true
+    }
+
     ; WM_MOUSEMOVE (process-global in AHK v2, so filter inside): only when the
     ; open settings window is visible and the message came from it or one of
-    ; its child controls. Shows one ToolTip with the info for the row under
-    ; the pointer, clears it otherwise.
+    ; its child controls. The tooltip is (re)shown only when the hovered row key
+    ; changes, so moving inside one row does not clear and redraw it.
     static _OnMouseMove(wParam, lParam, msg, hwnd) {
-        SettingsUi._ClearHoverTip()
         gui := SettingsUi._openGui
-        if !IsObject(gui) || !DllCall("user32.dll\IsWindowVisible", "Ptr", gui.Hwnd)
+        if !IsObject(gui) || !DllCall("user32.dll\IsWindowVisible", "Ptr", gui.Hwnd) {
+            SettingsUi._ClearHoverTip()
             return
-        root := DllCall("user32.dll\GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
-        if (root != gui.Hwnd)
-            return
-        pt := Buffer(8, 0)
-        if !DllCall("user32.dll\GetCursorPos", "Ptr", pt.Ptr)
-            return
-        DllCall("user32.dll\ScreenToClient", "Ptr", gui.Hwnd, "Ptr", pt.Ptr)
-        txt := SettingsUi._HoverTextFor(NumGet(pt, 0, "Int"), NumGet(pt, 4, "Int"))
-        if (txt != "") {
-            ToolTip(txt)
-            SettingsUi._tooltipShown := true
         }
+        root := DllCall("user32.dll\GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+        if (root != gui.Hwnd) {
+            SettingsUi._ClearHoverTip()
+            return
+        }
+        pt := Buffer(8, 0)
+        if !DllCall("user32.dll\GetCursorPos", "Ptr", pt.Ptr) {
+            SettingsUi._ClearHoverTip()
+            return
+        }
+        sx := NumGet(pt, 0, "Int")
+        sy := NumGet(pt, 4, "Int")
+        DllCall("user32.dll\ScreenToClient", "Ptr", gui.Hwnd, "Ptr", pt.Ptr)
+        SettingsUi._ShowHover(SettingsUi._HoverKeyFor(NumGet(pt, 0, "Int"), NumGet(pt, 4, "Int")), sx, sy)
     }
 
     ; One tooltip at a time: clears the info box when the pointer leaves a row,
     ; the settings window, or moves to another window of this process.
     static _ClearHoverTip() {
+        SettingsUi._hoverKey := ""
         if SettingsUi._tooltipShown {
             ToolTip()
             SettingsUi._tooltipShown := false
@@ -332,6 +359,7 @@ class SettingsUi {
         try ToolTip()
         SettingsUi._hoverRegistered := 0
         SettingsUi._tooltipShown := false
+        SettingsUi._hoverKey := ""
     }
 
     ; --- reading controls ----------------------------------------------------
@@ -407,6 +435,13 @@ class SettingsUi {
                     if (n < SettingsUi._MinFont || n > SettingsUi._MaxFont)
                         problems.Push(SettingsUi.Label(key) . " ("
                             . key . "): must be between 10 and 28 (got " . n . ").")
+                } else if (Settings.ranges.Has(key)) {
+                    n := Integer(raw)
+                    rng := Settings.ranges[key]
+                    if (n < rng[1] || n > rng[2])
+                        problems.Push(SettingsUi.Label(key) . " (" . key
+                            . "): must be between " . rng[1] . " and " . rng[2]
+                            . " (got " . n . ").")
                 }
             }
             ; string defaults: any text is accepted, including an empty vault path

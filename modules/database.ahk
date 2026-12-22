@@ -19,8 +19,16 @@ class SQLiteTest {
     static sqliteVersion := ""
     static compileOptions := ""
     static fts5Enabled := false
-    static sqlite342Plus := false
     static lastTs := 0
+    static searchPrefixChars := 102400
+
+    ; Searchable depth in bytes of the stored prefix column. Callers pass KB
+    ; (search_prefix_kb, default 100); the floor is 1 KB so a typo cannot make
+    ; the index useless. Affects writes made after this call, not old rows.
+    static ConfigureSearchPrefix(kb) {
+        kb := Integer(kb)
+        SQLiteTest.searchPrefixChars := Max(1024, kb * 1024)
+    }
 
     static Init(dbPath, create := true) {
         ; GetDBSize/GetWALSize read this back, so it must be recorded here
@@ -76,13 +84,7 @@ class SQLiteTest {
             SQLiteTest.compileOptions := joined
             SQLiteTest.fts5Enabled := InStr(SQLiteTest.compileOptions, "FTS5") > 0
         }
-        
-        ; Check version >= 3.42
-        ; v1's String.Split() does not exist in AHK v2; StrSplit returns an Array
-        parts := StrSplit(SQLiteTest.sqliteVersion, ".")
-        major := parts[1], minor := parts[2], patch := parts[3]
-        SQLiteTest.sqlite342Plus := (major > 3) || (major = 3 && minor > 42) || (major = 3 && minor = 42 && patch >= 0)
-        
+
         ; Apply standard pragmas
         SQLiteTest.Exec("PRAGMA journal_mode=WAL")
         SQLiteTest.Exec("PRAGMA synchronous=FULL")
@@ -191,36 +193,52 @@ class SQLiteTest {
             throw "bind failed (" rc ")"
     }
 
-    static CreateSchema(searchPrefixKb := 4) {
-        prefixChars := searchPrefixKb * 1024
+    static CreateSchema(searchPrefixKb := 0) {
+        ; 0 means "keep whatever ConfigureSearchPrefix already set" (the 100 KB
+        ; default); a positive value is honoured for callers that still pass one.
+        if (searchPrefixKb > 0)
+            SQLiteTest.ConfigureSearchPrefix(searchPrefixKb)
         SQLiteTest.Exec(
             " CREATE TABLE IF NOT EXISTS items ( id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, text_content TEXT, prefix TEXT, format TEXT, size INTEGER, timestamp INTEGER, path TEXT )")
         SQLiteTest.Exec(
             " CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5( text_content, content='items', content_rowid='id', tokenize='unicode61 remove_diacritics 2' )")
+        ; The FTS index mirrors prefix, not the full text: only the first
+        ; searchPrefixChars characters are searchable by word. Triggers are
+        ; dropped and recreated because CREATE TRIGGER IF NOT EXISTS would keep
+        ; an older definition that indexes text_content.
+        ; Detect that older definition before dropping it: only a database
+        ; upgraded from a build whose trigger indexed text_content needs the
+        ; one-time reindex below. The current triggers reference new.prefix, so
+        ; a brand-new or already-upgraded database reports legacyIdx = false.
+        legacyIdx := false
+        oldTrig := SQLiteTest.Query("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'items_ai'")
+        if (oldTrig.Length && InStr(oldTrig[1]["sql"], "new.text_content") > 0)
+            legacyIdx := true
+        SQLiteTest.Exec("DROP TRIGGER IF EXISTS items_ai")
+        SQLiteTest.Exec("DROP TRIGGER IF EXISTS items_ad")
+        SQLiteTest.Exec("DROP TRIGGER IF EXISTS items_au")
         SQLiteTest.Exec(
-            " CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
+            " CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN INSERT INTO items_fts(rowid, text_content) VALUES (new.id, IFNULL(new.prefix, '')); END")
         SQLiteTest.Exec(
-            " CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); END")
+            " CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, IFNULL(old.prefix, '')); END")
         SQLiteTest.Exec(
-            " CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
+            " CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, IFNULL(old.prefix, '')); INSERT INTO items_fts(rowid, text_content) VALUES (new.id, IFNULL(new.prefix, '')); END")
+        ; Reindex only when upgrading a database created by an older build whose
+        ; trigger indexed text_content: that index still holds tokens the new
+        ; delete trigger can never match, so erase and rebuild it once. A
+        ; brand-new or already-upgraded database skips it.
+        if legacyIdx {
+            SQLiteTest.Exec("INSERT INTO items_fts(items_fts) VALUES('delete-all')")
+            SQLiteTest.Exec("INSERT INTO items_fts(rowid, text_content) SELECT id, IFNULL(prefix, '') FROM items")
+        }
     }
 
-    static CreateSchemaTrigram(searchPrefixKb := 4) {
-        prefixChars := searchPrefixKb * 1024
-        SQLiteTest.Exec(
-            " CREATE TABLE IF NOT EXISTS items ( id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, text_content TEXT, prefix TEXT, format TEXT, size INTEGER, timestamp INTEGER, path TEXT )")
-        SQLiteTest.Exec(
-            " CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5( text_content, content='items', content_rowid='id', tokenize='trigram' )")
-        SQLiteTest.Exec(
-            " CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
-        SQLiteTest.Exec(
-            " CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); END")
-        SQLiteTest.Exec(
-            " CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN INSERT INTO items_fts(items_fts, rowid, text_content) VALUES ('delete', old.id, old.text_content); INSERT INTO items_fts(rowid, text_content) VALUES (new.id, new.text_content); END")
-    }
-
-    static InsertText(fingerprint, text, format, size, path := "") {
-        prefix := SubStr(text, 1, 4096)  ; 4KB default, overridden by caller
+    static InsertText(fingerprint, text, format, size, path := "", asFile := false) {
+        ; The prefix is always computed from the full text argument, even for
+        ; asFile rows whose text_content is NOT stored (the bytes live in the
+        ; file at <path>); the prefix is the searchable depth we keep.
+        prefix := SubStr(text, 1, SQLiteTest.searchPrefixChars)
+        storedText := asFile ? "" : text
         ts := SQLiteTest._NextTimestamp()
         stmt := 0
         isDup := false
@@ -232,7 +250,7 @@ class SQLiteTest {
                 "Int", -1, "Ptr*", &stmt, "Ptr", 0, "Int")
             if rc = 0 {
                 SQLiteTest._Bind(stmt, 1, fingerprint)
-                SQLiteTest._Bind(stmt, 2, text)
+                SQLiteTest._Bind(stmt, 2, storedText)
                 SQLiteTest._Bind(stmt, 3, prefix)
                 SQLiteTest._Bind(stmt, 4, format)
                 SQLiteTest._Bind(stmt, 5, size)
@@ -262,11 +280,12 @@ class SQLiteTest {
         }
     }
 
-    static InsertTextWithStmt(stmt, fingerprint, text, format, size, path := "") {
-        prefix := SubStr(text, 1, 4096)
+    static InsertTextWithStmt(stmt, fingerprint, text, format, size, path := "", asFile := false) {
+        prefix := SubStr(text, 1, SQLiteTest.searchPrefixChars)
+        storedText := asFile ? "" : text
         ts := SQLiteTest._NextTimestamp()
         SQLiteTest._Bind(stmt, 1, fingerprint)
-        SQLiteTest._Bind(stmt, 2, text)
+        SQLiteTest._Bind(stmt, 2, storedText)
         SQLiteTest._Bind(stmt, 3, prefix)
         SQLiteTest._Bind(stmt, 4, format)
         SQLiteTest._Bind(stmt, 5, size)
@@ -285,6 +304,25 @@ class SQLiteTest {
             return false  ; D28 duplicate: same row, bytes kept, timestamp refreshed
         }
         throw Error("insert failed (" rc "): " msg)
+    }
+
+    ; Repairs the prefix column after a searchPrefixChars change (or after a
+    ; restore that left prefix empty). Extends short prefixes from text_content,
+    ; truncates over-long ones, then rebuilds FTS only if anything changed.
+    ; Returns the number of rows changed by the two UPDATEs combined.
+    ; External-content FTS5: 'delete-all' is the documented way to empty it.
+    static SyncSearchPrefixes() {
+        n := SQLiteTest.searchPrefixChars
+        SQLiteTest.Exec("UPDATE items SET prefix = substr(text_content, 1, " . n . ") WHERE IFNULL(text_content, '') <> '' AND length(IFNULL(prefix, '')) < min(length(text_content), " . n . ")")
+        c1 := DllCall("sqlite3.dll\sqlite3_changes", "Ptr", SQLiteTest.db, "Int")
+        SQLiteTest.Exec("UPDATE items SET prefix = substr(prefix, 1, " . n . ") WHERE length(IFNULL(prefix, '')) > " . n)
+        c2 := DllCall("sqlite3.dll\sqlite3_changes", "Ptr", SQLiteTest.db, "Int")
+        changed := c1 + c2
+        if (changed > 0) {
+            SQLiteTest.Exec("INSERT INTO items_fts(items_fts) VALUES('delete-all')")
+            SQLiteTest.Exec("INSERT INTO items_fts(rowid, text_content) SELECT id, IFNULL(prefix, '') FROM items")
+        }
+        return changed
     }
 
     ; A duplicate is recognised only by a UNIQUE violation on items.fingerprint.
@@ -371,7 +409,7 @@ class SQLiteTest {
 
     static LikeScan(query) {
         like := "%" query "%"
-        return SQLiteTest.Query("SELECT id FROM items WHERE text_content LIKE ? LIMIT 100", like)
+        return SQLiteTest.Query("SELECT id FROM items WHERE prefix LIKE ? LIMIT 100", like)
     }
 
     static GetRowCount() {

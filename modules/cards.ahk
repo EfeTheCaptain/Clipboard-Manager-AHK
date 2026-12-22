@@ -68,8 +68,9 @@ class Cards {
         SQLiteTest.Exec("UPDATE items SET kind = 'text' WHERE kind IS NULL OR kind = ''")
         SQLiteTest.Exec("CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind, timestamp DESC)")
         SQLiteTest.Exec("CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned DESC, timestamp DESC)")
-        ; Keep the search index in step with rows written before it existed.
-        SQLiteTest.Exec("INSERT INTO items_fts(items_fts) VALUES('rebuild')")
+        ; Keep the search index in step with rows written before it existed, and
+        ; repair prefixes left short by an earlier, smaller search depth.
+        SQLiteTest.SyncSearchPrefixes()
         return {added: added, columns: Cards._Columns().Count}
     }
 
@@ -99,7 +100,7 @@ class Cards {
         if (kind = "image" && !(IsObject(opts) && opts is Map && opts.Has("fp")))
             throw Error("Cards.Add needs opts.fp for an image: pass Hash.FingerprintBytes of the picture")
         fp := MapGet(opts, "fp", Kinds.FingerprintText(text, kind))
-        isNew := SQLiteTest.InsertText(fp, text, MapGet(opts, "format", "text"), StrLen(text), MapGet(opts, "path", ""))
+        isNew := SQLiteTest.InsertText(fp, text, MapGet(opts, "format", "text"), StrLen(text), MapGet(opts, "path", ""), MapGet(opts, "asFile", false))
         rows := SQLiteTest.Query("SELECT id FROM items WHERE fingerprint = ?", fp)
         if !rows.Length
             return {status: "error", id: 0, fp: fp}
@@ -303,8 +304,8 @@ class Cards {
         for _, row in pool {
             srcApp := (row["source_app"] = "" ? "" : row["source_app"])
             srcTitle := (row["source_title"] = "" ? "" : row["source_title"])
-            textContent := (row["text_content"] = "" ? "" : row["text_content"])
-            candFolded := Cards._FoldSearch(textContent . " " . srcApp . " " . srcTitle)
+            prefixText := (row["prefix"] = "" ? "" : row["prefix"])
+            candFolded := Cards._FoldSearch(prefixText . " " . srcApp . " " . srcTitle)
             entries.Push({row: row, tri: Cards._Trigrams(candFolded), sim: 0.0})
         }
         qMap := Cards._Trigrams(Cards._FoldSearch(needle))
@@ -404,8 +405,26 @@ class Cards {
         rows := SQLiteTest.Query(
             "SELECT id, text_content, fingerprint, kind, source_app, source_title,"
             . " size, timestamp, first_copied, copy_count, pinned, image_path,"
-            . " image_w, image_h FROM items WHERE id = ?", id)
+            . " image_w, image_h, path FROM items WHERE id = ?", id)
         return rows.Length ? rows[1] : 0
+    }
+
+    ; The text to show for a card. A big-text row keeps its bytes in a file and
+    ; leaves text_content empty, so the file is the source when it is present.
+    ; Anything unreadable falls back to the stored text: a missing payload must
+    ; never blank a card that still has text.
+    static ItemText(row) {
+        if !IsObject(row)
+            return ""
+        p := (row.Has("path") && row["path"] != "") ? row["path"] : ""
+        if (p != "" && FileExist(p)) {
+            try {
+                return FileRead(p, "UTF-8")
+            } catch as e {
+                ; fall through to stored text_content
+            }
+        }
+        return row.Has("text_content") ? row["text_content"] : ""
     }
 
     ; ------------------------------------------------------------- mutating

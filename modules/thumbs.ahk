@@ -17,8 +17,9 @@ class Thumb {
         return {ok:true, w:w, h:h}
     }
 
-    ; letterboxed HBITMAP of cell x cell, background themeBg, image centered.
-    static Letterbox(png, len, cell, themeBg) {
+    ; letterboxed HBITMAP of cell x cellH, background themeBg, image centered.
+    ; cellH defaults to cell, so every existing caller keeps a square cell.
+    static Letterbox(png, len, cell, themeBg, cellH := 0) {
         out := {ok:false, hbm:0, reason:""}
         ; Early validation before ANY ImagePut call.
         if !IsObject(png) || !(png is Buffer)
@@ -33,7 +34,11 @@ class Thumb {
             return {ok:false, hbm:0, reason:"not png"}
         if !IsObject(png) || !IsNumber(len) || len < 0 || !IsNumber(cell) || cell <= 0
             || !IsNumber(themeBg) || themeBg < 0 || themeBg > 0xFFFFFF
+            || !IsNumber(cellH)
             return {ok:false, hbm:0, reason:"bad-args"}
+        ; cellH defaults to cell, so square callers keep working.
+        if (!IsNumber(cellH) || cellH <= 0)
+            cellH := cell
 
         hbmSrc := 0
         hbmCell := 0
@@ -52,7 +57,7 @@ class Thumb {
                 throw Error("GdipGetImageWidth")
             if DllCall("gdiplus\GdipGetImageHeight", "Ptr", im.pBitmap, "UInt*", &ih)
                 throw Error("GdipGetImageHeight")
-            fit := Thumb.Fit(cell, cell, iw, ih)
+            fit := Thumb.Fit(cell, cellH, iw, ih)
             if !fit.ok
                 throw Error("zero-size")
 
@@ -72,7 +77,7 @@ class Thumb {
             if (!memSrc || !memDst)
                 throw Error("CreateCompatibleDC")
 
-            hbmCell := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", memDst, "Int", cell, "Int", cell, "Ptr")
+            hbmCell := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", memDst, "Int", cell, "Int", cellH, "Ptr")
             if !hbmCell
                 throw Error("CreateCompatibleBitmap")
             hbmCell &= 0xFFFFFFFF  ; keep the returned handle unsigned for callers.
@@ -85,7 +90,7 @@ class Thumb {
             NumPut("Int", 0, rect, 0)
             NumPut("Int", 0, rect, 4)
             NumPut("Int", cell, rect, 8)
-            NumPut("Int", cell, rect, 12)
+            NumPut("Int", cellH, rect, 12)
             obmSrc := DllCall("gdi32\SelectObject", "Ptr", memSrc, "Ptr", hbmSrc, "Ptr")
             obmCell := DllCall("gdi32\SelectObject", "Ptr", memDst, "Ptr", hbmCell, "Ptr")
             if (!obmSrc || !obmCell)
@@ -95,7 +100,7 @@ class Thumb {
 
             ; Pasted scaled into the centre, aspect preserved.
             ox := (cell - fit.w) // 2
-            oy := (cell - fit.h) // 2
+            oy := (cellH - fit.h) // 2
             if !DllCall("gdi32\StretchBlt", "Ptr", memDst, "Int", ox, "Int", oy
                      , "Int", fit.w, "Int", fit.h
                      , "Ptr", memSrc, "Int", 0, "Int", 0, "Int", iw, "Int", ih

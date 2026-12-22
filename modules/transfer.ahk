@@ -80,11 +80,33 @@ class Transfer {
             return {ok: false, count: 0, reason: "Export failed: " . Transfer._ErrStr(e)}
         }
         part := file . ".part"
+        xdAttached := false
         try {
             if FileExist(part)
                 FileDelete(part)
             SQLiteTest.Exec("VACUUM INTO " . Transfer._Q(part))
+            SQLiteTest.Exec("ATTACH DATABASE " . Transfer._Q(part) . " AS xfer_dst")
+            xdAttached := true
+            SQLiteTest.Exec("DROP TRIGGER IF EXISTS xfer_dst.items_ai")
+            SQLiteTest.Exec("DROP TRIGGER IF EXISTS xfer_dst.items_ad")
+            SQLiteTest.Exec("DROP TRIGGER IF EXISTS xfer_dst.items_au")
+            rows := SQLiteTest.Query("SELECT id, path FROM xfer_dst.items WHERE IFNULL(path, '') <> '' AND IFNULL(kind, '') <> 'image'")
+            for _, rr in rows {
+                p := rr["path"]
+                if (p != "" && FileExist(p)) {
+                    txt := FileRead(p, "UTF-8")
+                    SQLiteTest.Query("UPDATE xfer_dst.items SET text_content = ?, path = '' WHERE id = ?", txt, rr["id"])
+                }
+            }
+            SQLiteTest.Exec("DETACH DATABASE xfer_dst")
+            xdAttached := false
         } catch Any as e {
+            if xdAttached {
+                try SQLiteTest.Exec("DETACH DATABASE xfer_dst")
+                catch Any as e2 {
+                }
+                xdAttached := false
+            }
             try if FileExist(part)
                 FileDelete(part)
             return {ok: false, count: 0, reason: "Export failed: the file could not be written."}
@@ -133,6 +155,8 @@ class Transfer {
                     try {
                         SQLiteTest.Exec("INSERT OR IGNORE INTO items (" . Transfer._Cols . ") SELECT " . Transfer._Cols . " FROM xfer_src.items")
                         changed := DllCall("sqlite3.dll\sqlite3_changes", "Ptr", SQLiteTest.db, "Int")
+                        if (changed > 0)
+                            SQLiteTest.SyncSearchPrefixes()
                         SQLiteTest.Exec("COMMIT")
                         result := {ok: true, imported: changed, skipped: srcN - changed, reason: ""}
                     } catch Any as e {

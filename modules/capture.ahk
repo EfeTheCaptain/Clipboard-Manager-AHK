@@ -88,6 +88,10 @@ class Capture {
     ; nothing set, the picture is counted as skipped rather than silently stored
     ; as text. Only the fixed status token is returned, never picture bytes.
     static imageFn := 0
+    static guardSeconds := 0
+    static lastText := ""
+    static lastQpc := 0
+    static ignoreList := []
 
     static StoreImageWith(fn) {
         Capture.imageFn := fn
@@ -106,6 +110,54 @@ class Capture {
         } catch {
             return "capture_store_image_error"
         }
+    }
+
+    ; Sets the duplicate-suppression window in whole seconds. 0 (the default)
+    ; disables the guard: every copy is stored, exactly as before.
+    static ConfigureGuard(seconds) {
+        Capture.guardSeconds := Max(0, Integer(seconds))
+    }
+
+    ; True when this job is a repeat of the previous stored copy inside the
+    ; guard window: same text, still within guardSeconds of that copy's QPC.
+    static _GuardSkips(text, qpcUs) {
+        if (Capture.guardSeconds <= 0 || Capture.lastQpc = 0)
+            return false
+        if (text != Capture.lastText)
+            return false
+        return (qpcUs - Capture.lastQpc) < (Capture.guardSeconds * 1000000)
+    }
+
+    static _GuardRemember(text, qpcUs) {
+        Capture.lastText := text
+        Capture.lastQpc := qpcUs
+    }
+
+    ; Builds the ignore list from a free-form spec: comma/semicolon/pipe/space
+    ; separated process names. Matching is case-insensitive and ignores a
+    ; trailing ".exe", so "Keepass.exe" and "keepass" are the same entry.
+    static ConfigureIgnoreApps(spec) {
+        list := []
+        norm := RegExReplace("" . spec, "[,\s;|]+", ",")
+        for p in StrSplit(norm, ",") {
+            e := StrLower(Trim(p))
+            if (e != "")
+                list.Push(e)
+        }
+        Capture.ignoreList := list
+    }
+
+    static IsIgnoredApp(procName) {
+        n := StrLower(Trim("" . procName))
+        if (n = "")
+            return false
+        base := RegExReplace(n, "\.exe$", "")
+        for e in Capture.ignoreList {
+            eb := RegExReplace(e, "\.exe$", "")
+            if (base = eb)
+                return true
+        }
+        return false
     }
 
     ; Queue one clipboard job. Only the queue push and the pending-state
@@ -388,37 +440,6 @@ class Capture {
             opened := false
         }
 
-        ; Persist the text only after the clipboard is released: the store uses
-        ; WAL with synchronous=FULL, and holding the clipboard during that I/O
-        ; would stall every other application. StoreCapturedText never throws,
-        ; so a failure becomes one log flag instead of a dialog that halts
-        ; capture. Only this fixed status token is logged, never the text.
-        if (textContent != "")
-            flags.Push(Capture.StoreCapturedText(textContent, hasHtml, hasSpreadsheet))
-
-        ; A picture is stored only when there was no text (spec §3 rule 1: a
-        ; picture with text is the text). Same no-throw rule: a failure is a
-        ; status flag, never a dialog that would halt capture.
-        if (hasImage && textContent = "") {
-            if IsObject(imageData) && imageData.Size > 0
-                flags.Push(Capture.StoreCapturedImage(imageData, imageData.Size, imageFmt))
-            else
-                flags.Push("capture_skipped_image_unread")
-        }
-
-        ; Re-check sequence number (catch-up)
-        newSeq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
-        if newSeq != seq {
-            flags.Push("changed_during_read")
-            ; Re-read with new sequence number
-            seq := newSeq
-            Capture.lastSeq := seq
-            ; Note: catch-up recovers ONLY the last copy, not intermediate ones
-            ; This is logged as a flag for analysis
-        }
-
-        readTimeUs := QPC.Now() - readStart
-
         ; Source app identification (3 candidates)
         ownerHwnd := DllCall("user32.dll\GetClipboardOwner", "Ptr")
         ownerProc := "", ownerClass := ""
@@ -448,6 +469,57 @@ class Capture {
                 focusProc := ProcInfo.GetName(focusPid)
             }
         }
+
+        ; A copy whose source or target is on the ignore list is dropped whole:
+        ; no text row and no picture row. The flag stays in the log so the skip
+        ; is visible instead of looking like a lost copy.
+        ignored := Capture.IsIgnoredApp(ownerProc) || Capture.IsIgnoredApp(fgProc)
+        if ignored
+            flags.Push("capture_skipped_ignored_app")
+
+        ; Persist the text only after the clipboard is released: the store uses
+        ; WAL with synchronous=FULL, and holding the clipboard during that I/O
+        ; would stall every other application. StoreCapturedText never throws,
+        ; so a failure becomes one log flag instead of a dialog that halts
+        ; capture. Only this fixed status token is logged, never the text.
+        ; A repeat of the previous copy inside guardSeconds is skipped, so a
+        ; program that rewrites the clipboard with the same text does not refresh
+        ; the same card over and over.
+        if (!ignored && textContent != "") {
+            if Capture._GuardSkips(textContent, job.qpc)
+                flags.Push("capture_skipped_duplicate_guard")
+            else {
+                flag := Capture.StoreCapturedText(textContent, hasHtml, hasSpreadsheet)
+                flags.Push(flag)
+                ; Only a stored copy arms the guard: a failed store must not
+                ; make the retry look like a duplicate of itself.
+                if (flag = "capture_stored" || flag = "capture_stored_inserted" || flag = "capture_stored_refreshed")
+                    Capture._GuardRemember(textContent, job.qpc)
+            }
+        }
+
+        ; A picture is stored only when there was no text (spec §3 rule 1: a
+        ; picture with text is the text). Same no-throw rule: a failure is a
+        ; status flag, never a dialog that would halt capture.
+        if (!ignored && hasImage && textContent = "") {
+            if IsObject(imageData) && imageData.Size > 0
+                flags.Push(Capture.StoreCapturedImage(imageData, imageData.Size, imageFmt))
+            else
+                flags.Push("capture_skipped_image_unread")
+        }
+
+        ; Re-check sequence number (catch-up)
+        newSeq := DllCall("user32.dll\GetClipboardSequenceNumber", "UInt")
+        if newSeq != seq {
+            flags.Push("changed_during_read")
+            ; Re-read with new sequence number
+            seq := newSeq
+            Capture.lastSeq := seq
+            ; Note: catch-up recovers ONLY the last copy, not intermediate ones
+            ; This is logged as a flag for analysis
+        }
+
+        readTimeUs := QPC.Now() - readStart
 
         ; Build format string with sizes (byte count, not GlobalSize)
         formatDetails := []
