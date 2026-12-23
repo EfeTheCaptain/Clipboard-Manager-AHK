@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_picker_similar.ahk
@@ -71,47 +71,13 @@ rT := Product.IntakeText(trText, "notepad.exe", "T title")
 
 ; ------------------------------------------------------------------ build it
 Picker._Build()
-Check("checkbox label", Picker.similarCtl.Text, "Typo/suffix-tolerant search")
-Check("default similar state", Picker.similar, false)
-Check("default checkbox value", Picker.similarCtl.Value, 0)
+Check("checkbox label", Picker.vagueCtl.Text, "Any-word search")
+Check("default vague state", Picker.vague, false)
+Check("default checkbox value", Picker.vagueCtl.Value, 0)
+Check("typo/suffix-tolerant search is default", Picker.similar, true)
 Check("picker kind starts all", Picker.kind, "all")
-
-; --------------------------------------------------------------- exact default
-Picker.search.Value := "purple garage"
-Picker.vagueCtl.Value := 0
-Picker.similarCtl.Value := 0
-Picker._OnVagueChanged()
-Picker._OnSimilarChanged()
-Picker._Refresh(true)
-Check("exact total is 1", Picker.total, 1)
-Check("exact lv count is 1", Picker.lv.GetCount(), 1)
-Check("exact first row is A", Picker.rows.Length ? Picker.rows[1] : 0, rA.id)
-
-; ---------------------------------------------------------------- vague on
-Picker.vagueCtl.Value := 1
-Picker.similarCtl.Value := 0
-Picker._OnVagueChanged()
-Picker._Refresh(true)
-CheckTrue("vague total >= 3", Picker.total >= 3)
-CheckTrue("vague first row is A", Picker.rows.Length ? Picker.rows[1] = rA.id : false)
-CheckTrue("vague rows contain A", _Contains(Picker.rows, rA.id))
-CheckTrue("vague rows contain B", _Contains(Picker.rows, rB.id))
-CheckTrue("vague rows contain C", _Contains(Picker.rows, rC.id))
-
-; -------------------------------------------------------------- similar on
 Picker.search.Value := "purple garag"
-Picker.vagueCtl.Value := 0
-Picker.similarCtl.Value := 1
-Picker._OnVagueChanged()
-Picker._OnSimilarChanged()
 Picker._Refresh(true)
-Check("similar clears vague state", Picker.vague, false)
-Check("similar clears vague checkbox", Picker.vagueCtl.Value, 0)
-CheckTrue("similar total >= 3", Picker.total >= 3)
-CheckTrue("similar first row is A", Picker.rows.Length ? Picker.rows[1] = rA.id : false)
-CheckTrue("similar rows contain A", _Contains(Picker.rows, rA.id))
-CheckTrue("similar rows contain B", _Contains(Picker.rows, rB.id))
-CheckTrue("similar rows contain C", _Contains(Picker.rows, rC.id))
 similarPage := Cards.PageSimilar("purple garag", Picker.kind, 0, 1000, Picker.sinceUs)
 similarIds := []
 for _, row in similarPage
@@ -139,38 +105,33 @@ CheckTrue("similar list first row is L", Picker.rows.Length ? Picker.rows[1] = L
 ; -------------------------------------------------------------- image metadata
 Picker.kind := "image"
 Picker.search.Value := "mspaint"
-Picker.similarCtl.Value := 1
-Picker._OnSimilarChanged()
 Picker._Refresh(true)
 Check("similar image total is 1", Picker.total, 1)
 CheckTrue("similar image first row is IMG", Picker.rows.Length ? Picker.rows[1] = rI.id : false)
 
 ; -------------------------------------------------------------- exact All metadata
 Picker.kind := "all"
-Picker.similarCtl.Value := 0
 Picker.vagueCtl.Value := 0
-Picker._OnSimilarChanged()
 Picker._OnVagueChanged()
 Picker.search.Value := "mspaint"
 Picker._Refresh(true)
-CheckTrue("exact All rows exclude IMG", !_Contains(Picker.rows, rI.id))
+CheckTrue("exact All rows include IMG", _Contains(Picker.rows, rI.id))
 
 ; -------------------------------------------------------------- empty similar
 Picker.search.Value := ""
-Picker.similarCtl.Value := 1
-Picker._OnSimilarChanged()
 Picker._Refresh(true)
-CheckTrue("empty similar excludes IMG", !_Contains(Picker.rows, rI.id))
+CheckTrue("empty similar includes IMG", _Contains(Picker.rows, rI.id))
 CheckTrue("empty similar contains L", _Contains(Picker.rows, L.id))
 
-; -------------------------------------------------------------- similar off exact
+; ------------------------------------------------- still exact when similar off
 Picker.search.Value := "purple garage"
-Picker.similarCtl.Value := 0
 Picker.vagueCtl.Value := 0
-Picker._OnSimilarChanged()
 Picker._OnVagueChanged()
+Picker.similar := false
 Picker._Refresh(true)
-Check("similar off returns exact 1", Picker.total, 1)
+Check("explicit exact mode returns 1", Picker.total, 1)
+Picker.similar := true
+Picker._Refresh(true)
 
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()

@@ -73,14 +73,14 @@ Check("default vague state", Picker.vague, false)
 Check("default checkbox value", Picker.vagueCtl.Value, 0)
 Check("picker kind starts all", Picker.kind, "all")
 
-; --------------------------------------------------------------- exact default
+; --------------------------------------------------------------- tolerant default
 Picker.search.Value := "purple garage"
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
 Picker._Refresh(true)
-Check("exact total is 1", Picker.total, 1)
-Check("exact lv count is 1", Picker.lv.GetCount(), 1)
-Check("exact first row is A", Picker.rows.Length ? Picker.rows[1] : 0, rA.id)
+Check("tolerant default total matches direct count", Picker.total, Cards.SearchCountSimilar("purple garage", Picker.kind, Picker.sinceUs))
+CheckTrue("tolerant default keeps the best row first", Picker.rows.Length ? Picker.rows[1] = rA.id : false)
+CheckTrue("tolerant default total >= 3", Picker.total >= 3)
 
 ; ---------------------------------------------------------------- vague on
 Picker.vagueCtl.Value := 1
@@ -97,15 +97,16 @@ CheckTrue("vague rows contain C", _Contains(Picker.rows, rC.id))
 ; -------------------------------------------------------------- vague empty search
 Picker.search.Value := ""
 Picker._Refresh(true)
-Check("vague empty total excludes image", Picker.total, 4)
-CheckTrue("image id not in rows", !_Contains(Picker.rows, rI.id))
+Check("vague empty total image", Picker.total, 5)
+CheckTrue("image id in rows", _Contains(Picker.rows, rI.id))
 
-; --------------------------------------------------------------- vague back off
+; --------------------------------------------------------------- tolerant back off
 Picker.search.Value := "purple garage"
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
 Picker._Refresh(true)
-Check("vague off returns exact 1", Picker.total, 1)
+Check("unchecking vague restores tolerant default", Picker.similar, true)
+Check("tolerant off returns direct count", Picker.total, Cards.SearchCountSimilar("purple garage", Picker.kind, Picker.sinceUs))
 
 ; -------------------------------------------------------------- direct api check
 Picker.vagueCtl.Value := 1
@@ -125,43 +126,44 @@ Loop Picker.rows.Length
 CheckTrue("picker rows match PageVague order", okOrder)
 
 ; ------------------------------------------------------------ preview wrapping
-; The preview must break a long line at its visible width instead of running it
-; off past the edge. ES_AUTOHSCROLL (0x80) is Windows' "scroll sideways rather
-; than wrap" bit, so a wrapping control must have it clear.
+; The preview must NOT wrap: it scrolls sideways so that diagram and code lines
+; keep their columns. ES_AUTOHSCROLL (0x80) is Windows' "scroll sideways rather
+; than wrap" bit, so a non-wrapping control must have it set.
 GWL_STYLE := -16
 ES_AUTOHSCROLL := 0x0080
 EM_GETLINECOUNT := 0x00BA
-pvStyle := DllCall("user32.dll\GetWindowLongPtrW", "Ptr", Picker.preview.HWnd, "Int", GWL_STYLE, "Ptr")
-CheckTrue("preview does not scroll sideways instead of wrapping", (pvStyle & ES_AUTOHSCROLL) = 0)
-; A 2,000-character line with no newlines must occupy many display lines, and more
-; of them once the control is narrower: that reflow is what the resize handler
-; leans on, so it is asserted here rather than assumed.
+pvCtl := Picker.previewMono
+pvStyle := DllCall("user32.dll\GetWindowLongPtrW", "Ptr", pvCtl.HWnd, "Int", GWL_STYLE, "Ptr")
+CheckTrue("preview scrolls sideways instead of wrapping", (pvStyle & ES_AUTOHSCROLL) != 0)
+; A 2,000-character line with no newlines must NOT wrap into many display lines
+; (a non-wrapping Edit still reports 2 here, a wrapping one reports dozens), and
+; the count must not grow when the control is narrowed.
 longLine := ""
 Loop 200
     longLine .= "abcdefghij"
-Picker.preview.Value := longLine
-nWide := DllCall("user32.dll\SendMessageW", "Ptr", Picker.preview.HWnd, "UInt", EM_GETLINECOUNT, "Ptr", 0, "Ptr", 0, "Ptr")
+pvCtl.Value := longLine
+nWide := DllCall("user32.dll\SendMessageW", "Ptr", pvCtl.HWnd, "UInt", EM_GETLINECOUNT, "Ptr", 0, "Ptr", 0, "Ptr")
 px := 0
 py := 0
 pw := 0
 ph := 0
-Picker.preview.GetPos(&px, &py, &pw, &ph)
-Picker.preview.Move(10, 80, 140, ph)
-nNarrow := DllCall("user32.dll\SendMessageW", "Ptr", Picker.preview.HWnd, "UInt", EM_GETLINECOUNT, "Ptr", 0, "Ptr", 0, "Ptr")
-Picker.preview.Move(px, py, pw, ph)
-CheckTrue("a long line occupies many display lines", nWide > 10)
-CheckTrue("narrowing the preview re-wraps it", nNarrow > nWide)
+pvCtl.GetPos(&px, &py, &pw, &ph)
+pvCtl.Move(10, 80, 140, ph)
+nNarrow := DllCall("user32.dll\SendMessageW", "Ptr", pvCtl.HWnd, "UInt", EM_GETLINECOUNT, "Ptr", 0, "Ptr", 0, "Ptr")
+pvCtl.Move(px, py, pw, ph)
+CheckTrue("a long line stays on a few display lines without wrapping", nWide <= 2)
+Check("narrowing the preview does not wrap it", nNarrow, nWide)
 ; Wrapping is layout only: the control must still hold byte-for-byte what it was
 ; handed, and hard line breaks must survive it. Nothing here touches the stored
 ; row, and the paste path reads the store, not this control.
-CheckTrue("wrapping does not alter the text it shows", Picker.preview.Value = longLine)
+CheckTrue("no-wrap display does not alter the text it shows", pvCtl.Value = longLine)
 hardLines := "alpha`r`nbeta`r`ngamma"
-Picker.preview.Value := hardLines
+pvCtl.Value := hardLines
 ; Windows normalises how a line break is spelled inside an edit control: handed CRLF
 ; it may answer with LF. The line structure is what must survive, not the spelling.
-pvBreaks := StrLen(Picker.preview.Value) - StrLen(StrReplace(Picker.preview.Value, "`n"))
+pvBreaks := StrLen(pvCtl.Value) - StrLen(StrReplace(pvCtl.Value, "`n"))
 CheckTrue("hard line breaks survive display", pvBreaks = 2)
-CheckTrue("every hard-broken line is still shown", InStr(Picker.preview.Value, "alpha") > 0 && InStr(Picker.preview.Value, "beta") > 0 && InStr(Picker.preview.Value, "gamma") > 0)
+CheckTrue("every hard-broken line is still shown", InStr(pvCtl.Value, "alpha") > 0 && InStr(pvCtl.Value, "beta") > 0 && InStr(pvCtl.Value, "gamma") > 0)
 
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()

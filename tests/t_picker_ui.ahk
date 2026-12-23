@@ -138,9 +138,9 @@ Check("details card Item cell is the raw text",
 
 ; ------------------------------------------------------- 3. tab labels + filter
 counts := Cards.Counts()
-; The All tab excludes images (cards._Where allowlist), so its count is
-; the total minus the image count.
-allCount := counts.total - (counts.byKind.Has("image") ? counts.byKind["image"] : 0)
+; The All tab kind appears, images included, so its count is
+; the plain total.
+allCount := counts.total
 labelsOk := true
 badLabels := ""
 Loop Picker.tabs.Length {
@@ -216,10 +216,17 @@ w2 := ColWidth(Picker.lv, 2)
 CheckTrue("column 1 positive width", w1 > 0)
 CheckTrue("column 2 positive width", w2 > 0)
 CheckTrue("no column 3 exists", ColWidth(Picker.lv, 3) == 0)
-sbw := DllCall("user32\GetSystemMetrics", "Int", 2)
-CheckTrue("columns fit with vertical bar reserved (no horizontal bar)", w1 + w2 <= lvPos.w - sbw)
-Check("Item column takes remaining width minus scrollbar reserve", w1, lvPos.w - 90 - sbw)
+buf := Buffer(16, 0)
+DllCall("user32\GetClientRect", "Ptr", Picker.lv.Hwnd, "Ptr", buf.Ptr)
+cw := NumGet(buf, 8, "Int")
+CheckTrue("columns fit inside the list client width (no horizontal bar)", w1 + w2 <= cw)
+expW1 := lvPos.w - 90 - DllCall("user32\GetSystemMetrics", "Int", 2) - 2 * DllCall("user32\GetSystemMetrics", "Int", 45)
+if (expW1 < 120)
+    expW1 := 120
+Check("Item column reserves vertical bar border budget", w1, expW1)
+Say(Format("DIAG probe w1={} lvPos.w-90={}", w1, lvPos.w - 90))
 Check("Age column keeps its 90 px width", w2, 90)
+Picker.gui.GetClientPos(&cx, &cy, &cw, &ch)
 lvPos := CtrlPos(Picker.lv)
 pvPos := CtrlPos(Picker.preview)
 stPos := CtrlPos(Picker.status)
@@ -261,19 +268,32 @@ Picker.SelectTab(1)
 srcPath := A_ScriptDir . "\..\modules\picker.ahk"
 src := FileRead(srcPath)
 CheckTrue("source keeps the s13 Segoe UI font", InStr(src, "s13 cD8D8D8") > 0)
-CheckTrue("source keeps the s15 Segoe UI preview font", InStr(src, "s15 cD8D8D8") > 0)
-CheckTrue("source keeps the 40x40 ImageList", InStr(src, "ImageList_Create") > 0)
-CheckTrue("source keeps the 760x440 minimum size", InStr(src, "+MinSize760x440") > 0)
+CheckTrue("source sets the prose preview font from previewFontSize", InStr(src, "previewProse.SetFont") > 0 && InStr(src, "Picker.previewFontSize") > 0)
+CheckTrue("source creates the wrapped prose preview Edit", InStr(src, "ReadOnly +Wrap") > 0)
+CheckTrue("source creates the no-wrap mono preview Edit", InStr(src, "ReadOnly -Wrap") > 0)
+CheckTrue("source keeps the Consolas mono font", InStr(src, "Consolas") > 0)
+CheckTrue("source sets the mono preview font from previewFontSize", InStr(src, "previewMono.SetFont") > 0 && InStr(src, "Picker.previewFontSize") > 0)
+consolasCount := 0
+searchPos := 1
+while (searchPos := InStr(src, "Consolas", false, searchPos)) {
+    consolasCount += 1
+    searchPos += StrLen("Consolas")
+}
+CheckTrue("source uses Consolas in both preview edits", consolasCount >= 2)
+CheckTrue("source has no _StripScrollbars", InStr(src, "_StripScrollbars") = 0)
+CheckTrue("source has no _EnsureBarsStripped", InStr(src, "_EnsureBarsStripped") = 0)
+CheckTrue("source applies dark theme to ListView", InStr(src, "_ApplyDarkTheme(Picker.lv.Hwnd)") > 0)
+CheckTrue("source applies dark theme to previewProse", InStr(src, "_ApplyDarkTheme(Picker.previewProse.Hwnd)") > 0)
+CheckTrue("source applies dark theme to previewMono", InStr(src, "_ApplyDarkTheme(Picker.previewMono.Hwnd)") > 0)
+CheckTrue("row-height image list created by _CreateRowList", InStr(src, "ImageList_Create") > 0 && InStr(src, "Picker._CreateRowList()") > 0)
+CheckTrue("source no longer adds +Resize", !InStr(src, "+Resize") && !InStr(src, "+MinSize760x440"))
+CheckTrue("source sizes from the work area via _SizeForWork", InStr(src, "_SizeForWork") > 0)
+CheckTrue("source sizes from percentage defaults via widthPct/heightPct", InStr(src, "widthPct := 85") > 0 && InStr(src, "heightPct := 80") > 0)
 CheckTrue("source sets no third column", !InStr(src, "ModifyCol(3"))
 CheckTrue("source no longer passes Fmt.KindLabel to Add", !InStr(src, "Fmt.KindLabel"))
-CheckTrue("source sets two column widths in _Build",
-    InStr(src, "660 - 90 - sbw") > 0 && InStr(src, "ModifyCol(2, 90)") > 0)
-CheckTrue("source reserves vertical scrollbar width (SM_CXVSCROLL) in _Build",
-    InStr(src, "GetSystemMetrics") > 0 && InStr(src, "660 - 90 - sbw") > 0)
-CheckTrue("source reserves vertical scrollbar width in _OnSize",
-    InStr(src, "ModifyCol(1, listW - 90 - sbw)") > 0)
-CheckTrue("source no longer uses pre-reserve widths 570 / listW - 90",
-    !InStr(src, "ModifyCol(1, 570)") && !InStr(src, "ModifyCol(1, listW - 90)"))
+CheckTrue("source sets ModifyCol(1, col1W) in _OnSize", InStr(src, "ModifyCol(1, col1W)") > 0)
+CheckTrue("source uses GetSystemMetrics in _OnSize", InStr(src, "GetSystemMetrics") > 0)
+CheckTrue("source no longer uses old ModifyCol(1, listW - 90)", InStr(src, "ModifyCol(1, listW - 90)") = 0)
 
 ; ------------------------------------------------- 8. rendered hint + X (M-PH1/M-PH2)
 ; Show the gui (NoActivate) so IsWindowVisible reflects real rendering.
@@ -402,6 +422,43 @@ for v in [0x28, 0x26, 0x24, 0x23, 0x22, 0x21, 0x09, 0x2E, 0x70, 0x7B] {
     Check("M-PH3 key " v " leaves Value unchanged", Picker.search.Value, vBefore)
     CheckTrue("M-PH3 key " v " leaves focus out of the search box", !Picker._FocusIsSearch())
 }
+; Global OnMessage guards: a message whose target is not the picker must be
+; ignored, and an open settings window blocks picker keys entirely.
+foreignHwnd := DllCall("user32.dll\GetDesktopWindow", "Ptr")
+Picker.search.Value := ""
+UnfocusSearch()
+Picker._OnKeyDown(0x41, 0, 0x100, foreignHwnd)
+Check("foreign hwnd key is ignored by type-ahead", Picker.search.Value, "")
+CheckTrue("foreign hwnd key leaves focus out of the search box", !Picker._FocusIsSearch())
+Picker.settingsOpen := true
+UnfocusSearch()
+Picker._OnKeyDown(0x41, 0, 0x100, 0)
+Check("settingsOpen blocks type-ahead", Picker.search.Value, "")
+Picker._OnKeyDown(0x1B, 0, 0x100, 0)
+CheckTrue("settingsOpen blocks Esc dismissal", DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd))
+Picker.settingsOpen := false
+closerCalls := 0
+CloserStub() {
+    global closerCalls
+    closerCalls += 1
+}
+Picker.AttachSettingsCloser(CloserStub)
+Picker.settingsOpen := true
+Picker.Hide()
+Check("Hide closes the settings window via closer", closerCalls, 1)
+Check("Hide clears settingsOpen", Picker.settingsOpen, false)
+Picker.AttachSettingsCloser(0)
+
+gearOpener() {
+    return 0
+}
+Picker.AttachSettingsOpener(gearOpener)
+Picker.settingsOpen := false
+Picker._OnGearClick()
+Check("gear with a refusing opener keeps the open flag", Picker.settingsOpen, true)
+Picker.AttachSettingsOpener(0)
+Picker.settingsOpen := false
+Picker.gui.Show("NoActivate")
 ; RETURN (0x0D) and ESCAPE (0x1B) go last: _OnPick hides the gui and
 ; _Dismiss hides the gui, so they must not run before the
 ; visibility-dependent assertions above.

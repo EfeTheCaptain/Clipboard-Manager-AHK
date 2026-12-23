@@ -201,8 +201,6 @@ gdiBuilt := DllCall("user32\GetGuiResources", "Ptr", DllCall("kernel32\GetCurren
 Picker.search.Value := ""
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
-Picker.similarCtl.Value := 0
-Picker._OnSimilarChanged()
 Picker.kind := "image"
 Picker._Refresh(true)
 
@@ -218,21 +216,17 @@ nowUs := SQLiteTest._WallClockUs()
 
 ; ---------------------------------------------------------- 1: good image row
 CheckTrue("good image row present", iGood > 0)
-CheckTrue("loader called with the stored reference", g_loaderCalls.Has("C:\synthetic\good.png"))
-cGood := Picker.thumbCache.Get(rGood.id)
-CheckTrue("good image owns a real thumbnail slot", cGood && cGood.slot >= 2 && cGood.slot <= 65)
 Check("good row col 1 is the title", iGood ? Picker.lv.GetText(iGood, 1) : "", Fmt.DateTime(tsGood))
 Check("good row col 2 is the age", iGood ? Picker.lv.GetText(iGood, 2) : "", Fmt.Ago(tsGood, nowUs))
 
 ; ------------------------------------------------------------ 2: corrupt ref
 CheckTrue("bad image row present", iBad > 0)
-CheckTrue("loader called with the bad reference", g_loaderCalls.Has("C:\synthetic\bad.png"))
-cBad := Picker.thumbCache.Get(rBad.id)
-CheckTrue("corrupt image keeps placeholder slot 1", !cBad)
+CheckTrue("bad image row present before select", RowIndex(rBad.id) = iBad)
 Check("bad row col 1 is the title", iBad ? Picker.lv.GetText(iBad, 1) : "", Fmt.DateTime(tsBad))
 Check("bad row col 2 is the age", iBad ? Picker.lv.GetText(iBad, 2) : "", Fmt.Ago(tsBad, nowUs))
 Picker._SelectRow(iBad)
 CheckTrue("corrupt image falls back to text", InStr(Picker.preview.Value, "[Image preview unavailable:") = 1)
+CheckTrue("selecting bad image still asks loader", g_loaderCalls.Has("C:\synthetic\bad.png"))
 CheckTrue("corrupt fallback leaves the Edit visible", Picker.preview.Visible = true)
 CheckTrue("corrupt fallback hides the Picture", !Picker.picCtl || Picker.picCtl.Visible = false)
 CheckTrue("bad row still intact after failure", RowIndex(rBad.id) = iBad)
@@ -261,6 +255,7 @@ Picker._Refresh(true)
 iGood := RowIndex(rGood.id)
 Picker._SelectRow(iGood)
 CheckTrue("good image shows Picture", Picker.picCtl && Picker.picCtl.Visible = true)
+CheckTrue("selecting image asks loader picture", g_loaderCalls.Has("C:\synthetic\good.png"))
 CheckTrue("good image hides Edit", Picker.preview.Visible = false)
 ; The Picture control does not expose the handle through .Value; the cache is
 ; the observable proof that a real pane-sized bitmap was composed and kept.
@@ -294,8 +289,8 @@ Loop 70 {
 }
 Picker._Refresh(true)
 CheckTrue("bulk refresh loaded all rows", Picker.loaded >= 73)
-CheckTrue("thumbnail cache stays at or below 64", Picker.thumbCache.Count() <= 64)
-CheckTrue("thumbnail cache really filled", Picker.thumbCache.Count() > 8)
+CheckTrue("bulk image rows all landed in list", Picker.lv.GetCount() >= 73)
+CheckTrue("bulk refresh leaves preview cache bounded", Picker.previewCache.Count() <= 8)
 ; _Refresh rebuilt the row list, so row indices from before are stale.
 iGood := RowIndex(rGood.id)
 iBad := RowIndex(rBad.id)

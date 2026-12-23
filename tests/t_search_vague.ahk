@@ -82,7 +82,7 @@ rList := Product.IntakeText("milk`neggs`nrice", "notepad.exe", "shopping")
 Check("exact count purple garage", Cards.SearchCount("purple garage", "all"), 1)
 ep := Cards.Page("purple garage", "all", 0, 100)
 Check("exact page first id", ep.Length ? ep[1]["id"] : 0, rA.id)
-Check("exact empty page excludes image", Cards.Page("", "all", 0, 100).Length, 7)
+Check("exact empty page includes image", Cards.Page("", "all", 0, 100).Length, 8)
 Check("exact no match", Cards.SearchCount("zzzznotpresent", "all"), 0)
 
 ; -------------------------------------------------------------- vague mode
@@ -103,8 +103,8 @@ vpr := Cards.PageVague("purple garage", "", 0, 10)
 Check("vague ranking first id", vpr.Length ? vpr[1]["id"] : 0, rA.id)
 
 ; -------------------------------------------------------------- kind restriction
-; Empty kind excludes the image row.
-Check("vague empty kind excludes image", Cards.SearchCountVague("", "", 0), 7)
+; Empty kind includes every kind, images included.
+Check("vague empty kind image", Cards.SearchCountVague("", "", 0), 8)
 ; Kind link returns only the link row.
 Check("vague kind link count", Cards.SearchCountVague("", "link", 0), 1)
 vpl := Cards.PageVague("", "link", 0, 10)
@@ -121,8 +121,8 @@ CheckTrue("vague empty kind includes list row", foundList)
 Check("vague kind list count", Cards.SearchCountVague("", "list", 0), 1)
 vplList := Cards.PageVague("", "list", 0, 10)
 Check("vague kind list first id", vplList.Length ? vplList[1]["id"] : 0, rList.id)
-; Image-only word does not surface the image row in vague mode.
-Check("vague excludes image by source word", Cards.SearchCountVague("paint", "", 0), 0)
+; An image source word surfaces image row in vague mode too.
+Check("vague includes image by source word", Cards.SearchCountVague("paint", "", 0), 1)
 
 ; -------------------------------------------------------------- time narrowing
 nowUs := SQLiteTest._WallClockUs()
@@ -152,7 +152,7 @@ Loop pages {
 CheckTrue("vague paging covers all rows exactly once", ok && collected = totalVague && seen.Count = totalVague)
 
 ; -------------------------------------------------------------- empty needle
-Check("empty vague = all text-like rows", Cards.SearchCountVague("", "", 0), 8)
+Check("empty vague = all rows", Cards.SearchCountVague("", "", 0), 9)
 
 ; -------------------------------------------------------------- cleanup
 if (g_fail = 0) {

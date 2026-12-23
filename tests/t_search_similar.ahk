@@ -123,16 +123,16 @@ for _, row in spList
 CheckTrue("similar contains list row", foundList)
 CheckTrue("similar list count >=1", Cards.SearchCountSimilar("milk egg", "list", 0) >= 1)
 
-; (7) image exclusion
-Check("similar paint count", Cards.SearchCountSimilar("paint", "", 0), 0)
+; (7) image included in all-kind pool
+Check("similar paint count finds image", Cards.SearchCountSimilar("paint", "", 0), 1)
 
-; (8) empty needle: count equality, image absent
+; (8) empty needle: count equality, image present
 Check("empty similar count eq", Cards.SearchCountSimilar("", "", 0), Cards.PageSimilar("", "", 0, 1000).Length)
 foundImg := false
 for _, row in Cards.PageSimilar("", "", 0, 1000)
     if (row["id"] = rI.id)
         foundImg := true
-CheckTrue("empty similar excludes image", !foundImg)
+CheckTrue("empty similar includes image", foundImg)
 
 ; (9) time bound drops TR1
 nowUs := SQLiteTest._WallClockUs()

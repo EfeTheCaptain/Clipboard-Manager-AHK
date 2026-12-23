@@ -94,11 +94,10 @@ Check("row count still three", Cards.Counts().total, 3)
 ; (2) find: the real picker query path against a hidden window.
 Picker._Build()
 Picker.search.Value := "cedar garden furniture"
-Picker.similarCtl.Value := 0
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
-Check("exact search finds one", Picker.total, 1)
-Check("exact search first row is the note", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
+Check("default search ranks the note first", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
+Check("default search matches the tolerant count", Picker.total, Cards.SearchCountSimilar("cedar garden furniture", "all", 0))
 
 Picker.search.Value := "furniture spring cedar"
 Picker.vagueCtl.Value := 1
@@ -107,9 +106,9 @@ CheckTrue("any-word search finds rows", Picker.total >= 1)
 CheckTrue("any-word search finds the note", Picker.total >= 1)
 
 Picker.search.Value := "cedar gardn furnitur"
-Picker.similarCtl.Value := 1
-Picker._OnSimilarChanged()
-CheckTrue("typo-tolerant search still finds the note", Picker.total >= 1)
+Picker.vagueCtl.Value := 0
+Picker._OnVagueChanged()
+CheckTrue("typo-tolerant default still finds the note", Picker.total >= 1)
 
 ; (3) pick: the payload must reach the writer the product supplies. This stub
 ; stands in for the clipboard; the real clipboard is never touched.

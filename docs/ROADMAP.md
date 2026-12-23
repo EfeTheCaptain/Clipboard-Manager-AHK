@@ -1094,3 +1094,996 @@ That gives Gate C four questions of equal weight rather than one:
 - What the CPU bursts actually are. The rhythm and the cost are measured; the cause is
   not. Establishing it would mean reading Ortu's frontend source, which is out of
   scope for this project.
+
+---
+
+## 20. Capture & Paste-Back — Next Increment (CAPTURE_PLAN.md)
+
+Three tracks, two autonomous, one gated by owner consent. See `docs/CAPTURE_PLAN.md` for full detail.
+
+### 20.1 Track A — Synthetic-Only Increment (Autonomous, No Approval Needed)
+
+**Goal:** Exercise the capture pipeline end-to-end with synthetic payloads, disposable DB, zero clipboard touch. Split into **pre-FTS-fix** (punctuation-free, runs today) and **post-FTS-fix** (punctuation-inclusive, requires M-B1).
+
+| Task | File | Verification Gate (single command) | Status | Runs |
+|------|------|------------------------------------|--------|------|
+| A1-pre | `gate_c_proxy/synthetic_capture/capture_pipeline_pre.ahk` | Run → `capture_pipeline_pre_results.txt` contains `ALL_ASSERTIONS_PASS` | TODO | Today |
+| A2 | `gate_c_proxy/synthetic_capture/clipboard_notification_probe.ahk` | Run → `notification_probe_results.txt` contains `ALL_ASSERTIONS_PASS` | TODO | Today |
+| A3 | `gate_c_proxy/synthetic_capture/paste_payload_builder.ahk` | Run → `paste_payload_results.txt` contains `ALL_ASSERTIONS_PASS` | TODO | Today |
+| A4-pre | `gate_c_proxy/synthetic_capture/full_roundtrip_pre.ahk` | Run → `full_roundtrip_pre_results.txt` contains `ALL_ASSERTIONS_PASS` | TODO | Today |
+| A1-post | `gate_c_proxy/synthetic_capture/capture_pipeline_post.ahk` | Run → `capture_pipeline_post_results.txt` contains `ALL_ASSERTIONS_PASS` | TODO | After M-B1 |
+| A4-post | `gate_c_proxy/synthetic_capture/full_roundtrip_post.ahk` | Run → `full_roundtrip_post_results.txt` contains `ALL_ASSERTIONS_PASS` | TODO | After M-B1 |
+
+**Milestone M-A1-pre: Synthetic capture pipeline green (punctuation-free)**
+- `capture_pipeline_pre.ahk` prints `ALL_ASSERTIONS_PASS`
+- `clipboard_notification_probe.ahk` prints `ALL_ASSERTIONS_PASS`
+- `paste_payload_builder.ahk` prints `ALL_ASSERTIONS_PASS`
+- `full_roundtrip_pre.ahk` prints `ALL_ASSERTIONS_PASS`
+- All four outputs committed under `gate_c_proxy/synthetic_capture/` with timestamps
+
+**Milestone M-A1-post: Synthetic capture pipeline green (punctuation-inclusive)** — **Requires M-B1 first**
+- `capture_pipeline_post.ahk` prints `ALL_ASSERTIONS_PASS`
+- `full_roundtrip_post.ahk` prints `ALL_ASSERTIONS_PASS`
+- All outputs committed under `gate_c_proxy/synthetic_capture/` with timestamps
+
+**What M-A1-pre proves:** Storage layer duplicate detection via `DuplicateLookup`, UNIQUE constraint enforcement on `fingerprint` (current behaviour throws), FTS+LIKE search (alphanum tokens), fetch, paste-payload byte-equality, notification plumbing — all headless, zero clipboard. No `count`/`last_copied`/`source_app` columns exist in current schema.
+**What M-A1-pre does NOT prove:** Punctuation-heavy FTS queries, real clipboard formats, locking/retries, delayed rendering, auto-paste, window drawing.
+**What M-A1-post adds:** Punctuation-inclusive FTS queries (hyphens, colons, parens, quotes, prefixes, paths, mixed-script) with `SanitizeFTS5` + `LikeScan` fallback.
+
+### 20.2 Track B — FTS Error/Punctuation Fix (Implemented)
+
+**Problem (was):** `FTSSearch` swallowed genuine SQLite errors (e.g., bare hyphen → `SQLITE_ERROR "no such column"`) and returned 0 rows → user saw "no results" for valid punctuation queries.
+
+**What shipped** (`modules/database.ahk`, commit `769a3f1` "fix(database): surface Query errors and sanitize FTS5 input"):
+1. `Query` (lines 144–147): after the `sqlite3_step` loop, if `rc != 101 (SQLITE_DONE)`, throws `Error("query failed (" rc "): " msg)` via `sqlite3_errmsg`. Genuine errors now surface instead of silently yielding 0 rows.
+2. `SanitizeFTS5` (lines 349–360): trims and collapses whitespace, maps empty input to `""`, and per-token double-quotes with internal `"` doubled.
+3. `FTSSearch` (lines 362–370): tries raw `MATCH` first; on error retries once with `SanitizeFTS5(query)`. If the retry fails, the error propagates to the caller. Sanitisation is retry-on-error, not pre-query. No `LikeScan` fallback and no logging inside `FTSSearch`.
+4. No schema change, no other module edited.
+
+**Evidence:** punctuation FTS cases in `tests/t_cards.ahk:190-211`; `gate_c_proxy/synthetic_capture/fts_search_test.ahk` reports `ALL_ASSERTIONS_PASS` (gitignored evidence).
+
+**Milestone M-B1: FTS error surfacing + punctuation rule implemented** — **DONE**
+- `Query` throws on any `sqlite3_step` rc other than `SQLITE_DONE`; error text includes rc and `sqlite3_errmsg`.
+- `SanitizeFTS5` handles empty input, whitespace collapse, and inner-quote doubling; `FTSSearch` retries with it and propagates failure.
+- Diff limited to `Query` step-error throw, `SanitizeFTS5` helper, and `FTSSearch` wiring; no schema change, no other module edited.
+- Punctuation queries covered by `tests/t_cards.ahk:190-211` and pass in the synthetic capture harness.
+
+**Not implemented (originally planned, dropped):** the `gate_c_proxy/fts_fix/run_matrix.ahk` 12-case B1–B12 matrix (file does not exist); the `LikeScan` pre-query/fallback design inside `FTSSearch`; pre-query sanitisation (only retry-on-error sanitisation shipped).
+
+### 20.3 Track C — Real-Clipboard Spike (Disclosure Only — DO NOT RUN)
+
+**Single smallest test:** `gate_c_proxy/real_clipboard_spike/one_copy_roundtrip.ahk` (not written).
+
+**Owner must explicitly confirm before any run:**
+1. **Bytes READ:** All formats at copy moment (`CF_UNICODETEXT`, `CF_HTML`, `CF_HDROP`, `CF_PNG`), ≤100 KB text / ≤10 MB image. No `ClipboardAll`.
+2. **Bytes WRITTEN:** Disposable `gate_c_proxy/real_clipboard_spike/spike.db` (+ WAL/SHM). Not production `history.db`.
+3. **Lifetime:** < 30 seconds. Row deleted, DB files deleted, clipboard cleared before script exit.
+4. **Ditto/clipboard_tts/keyboard_remap/volume-control WILL capture:** original copy, our programmatic write, the paste — as new history entries. Cannot suppress.
+5. **PIN encryption: NOT IMPLEMENTED.** Data is plaintext. No protection.
+6. Owner chooses copy content and target app. Script runs from owner's interactive desktop.
+
+**Milestone M-C1: Real-clipboard spike executed with owner consent** — **NEEDS-USER-APPROVAL**
+- Spike prints `SPIKE_COMPLETE` with: bytes read, formats, DB path, delete confirmation, paste verified
+- Owner confirms no unexpected side effects
+- No commit — spike code and DB remain in `gate_c_proxy/real_clipboard_spike/` only
+
+### 20.4 Dependency Order (Corrected)
+
+```
+Track A-pre (A1-pre, A2, A3, A4-pre) ──► Can start TODAY (current module, punctuation-free only)
+       │
+       │ needs SanitizeFTS5 + Query error throw for punctuation correctness
+       ▼
+Track B (M-B1) ───────────────────────► Plan ready; implement after owner approval
+       │
+       │ enables punctuation-inclusive synthetic tests
+       ▼
+Track A-post (A1-post, A4-post) ─────► Runs AFTER M-B1 (fixed module)
+       │
+       │ enables real-clipboard search to not silently fail
+       ▼
+Track C (M-C1) ──────────────────────► Disclosure only; runs only after A-post+B green + explicit owner consent
+```
+
+---
+
+## 21. Bekko Meaning-Search — Synthetic Stage (2026-12-16)
+
+Spec: `docs/SPEC.md`. Scope is an optional fourth picker mode, off by default, injected only in synthetic/disposable encrypted-store harnesses. No production wiring, no real history, no downloads, no D40 completion, no real-clipboard test, no focus-stealing window suite. Assumptions A1–A12 in SPEC §0 must be accepted or rejected before implementation.
+
+Single gate command for this section: `powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_meaning_gate.ps1`. It must never fetch files; missing pinned runtime/model reports `ENV_MISSING`.
+
+### M1 — Protocol, sidecar and nonblocking transport (HIGHEST RISK; all later work waits)
+
+Files: `modules/meaning_proto.ahk`, `modules/meaning_sidecar.py`, `tests/t_meaning_sidecar.py`, `modules/meaning_runtime.ahk`, `tests/t_meaning_runtime.ahk`.
+
+**Done when:**
+- AHK/Python frame fixtures agree byte-for-byte; malformed/oversized/unknown frames fail with fixed codes and no text in logs.
+- Sidecar accepts only the pinned model/tokenizer SHA-256 and pinned package versions, returns dims 256 normalized vectors, chunks long items without truncation, and fails missing env with no download/network attempt.
+- Runtime completes real HELLO/EMBED/CACHE/RANK/SHUTDOWN over the current-user-only overlapped pipe while a timer observes progress; no synchronous pipe call occurs in timer/test callback.
+- Killing/malformed/exiting sidecar yields unavailable state, cancels callbacks, and leaves no child process; repeated clean runs leak no process/temp file.
+
+**Stop condition:** if M1 cannot demonstrate reliable nonblocking transport, do not start M2–M4; report the failed experiment and revisit the runtime assumption.
+
+### M2 — Sealed vector storage and resumable indexer
+
+Files: `modules/meaning_store.ahk`, `tests/t_meaning_store.ahk`, `modules/meaning.ahk`, `tests/t_meaning_indexer.ahk`.
+
+**Done when:**
+- Schema/triggers/transactions pass disposable CVLT store tests: all chunks commit atomically, only one generation activates, relevant input changes invalidate, irrelevant pin/time changes do not, delete removes vectors under `secure_delete`.
+- Wrong PIN/tamper are refused; scanning every test artifact finds no plaintext synthetic marker, vector pattern, standalone SQLite/vector/cache file, or content in logs.
+- 1,000-item stop/reopen resumes from ready count without duplicate work; partial chunks never rank; post-activation additions show pending and disappear from candidates until ready.
+- Real small multilingual integration returns the expected semantic target; failure clears meaning results, enters fixed unavailable code and retries cleanly without keyword fallback.
+- Synthetic capture-queue interleaving during indexing loses no jobs, keeps handler duration under target, drains worker, and touches no clipboard API.
+
+### M3 — Picker mode integration (headless hidden only)
+
+Files: `modules/picker.ahk`, `tests/t_picker_meaning.ahk`.
+
+**Done when:**
+- Without injected provider no fourth control/existing behavior changes; with provider `Meaning search (beta)` exists unchecked each start, and checking it unchecks both keyword toggles (and vice versa).
+- Hidden `_Build` test never calls `Show/Open`: blank, building, searching, results, incremental pending, unavailable and query-too-long statuses match SPEC §5 wording.
+- Debounce/stale token/mode-switch/close races never let an old callback paint; page append and tab/time filters pass; delete/pin refresh correctly.
+- Existence and behavior of exact, any-word and typo/suffix APIs/results remain unchanged on the same disposable DB.
+
+### M4 — Gate-grade 20,000-item measurement and final gate
+
+Files: `tests/t_meaning_measure.ahk`, `tests/meaning_measure.ps1`, `tests/run_meaning_gate.ps1`.
+
+**Done when:**
+- Gate runs base headless suite plus all new headless tests with no window suite/clipboard/hotkey/paste; only measurement shows a synthetic `NoActivate` window and aborts on foreground change.
+- Measurement builds 20,000 synthetic items into a disposable encrypted store (or reports `SCALE_NOT_PRACTICAL` with exact failure/largest N), indexes/resumes, and records raw cold/warm query timings including debounce and paint completion.
+- Recursive PID-tree sampler (all descendants, exact root PID, 100 ms) retains raw per-process samples; independent recomputation matches reported peak/percentiles and labels peak as observed lower bound.
+- Report lists pinned hashes/config, cold/process-cold caveat, warm/cold p95/max, peak MiB, raw path, `PERF_PASS/FAIL` against A9, synthetic/D40/cross-language limitations.
+- `MEANING_GATE_PASS` appears only when every correctness/artifact/raw/performance check passes; otherwise nonzero exit with named failure.
+
+### M5 — Factual integration record
+
+File: `docs/BEKKO_INTEGRATION.md`.
+
+**Done when:**
+- Document records only measurements produced by M4, with gitignored raw paths and configuration/hash provenance; no prefilled numbers.
+- It states this is synthetic harness-only, does not complete D40, does not approve real history or real clipboard, and warns cross-language synthetic hit@10 is 0.55 (weak).
+- Acquisition/setup is documented as an explicit owner action outside runtime; no auto-download/fallback path exists.
+
+**Dependency order:** M1 → M2 → M3 → M4 → M5. M2 and M3 files are disjoint but M3 uses M2's provider contract; do not parallelise M2/M3 until the contract is frozen after M1.
+
+### §21 Addendum — owner review changes (2026-12-16)
+
+**Status: no implementation approved yet.** The owner asked to see complete revised assumptions A1–A12 and implications before implementation. `docs/SPEC.md` §0 carries the revised assumptions; this addendum records the scope/measurement corrections without rewriting the section above.
+
+**Superseding corrections:**
+- **M3 control is harness-only:** `Meaning search (beta)` exists only in the synthetic harness, off every launch, never in the product picker; `clipboard.ahk` stays unchanged. Existing exact, any-word, typo/suffix search, kind/time filters and app/title metadata search (including images) remain untouched.
+- **M2 chunking/clarity:** 126 content tokens is a chunk size, never a history or item-size cap. Long items are chunked and mapped to parent; empty/whitespace items, items over the separate 4 MiB UTF-8 guard, over-long queries and temporarily pending incremental items are explicitly unsearchable/refused and reported, never silently truncated.
+- **M2 incomplete/model/restart behaviour:** new model/tokenizer/config or input version builds a full generation before atomic activation; old active generation serves meanwhile, then retired vectors delete securely. Ready rows survive sealed-store restart, pending resumes, errors remain visible until retry, and partial items never rank.
+- **M1/M2 pass/backlog proof:** enqueue timing alone is insufficient. Active-indexing tests measure synthetic handler duration against 2 ms, queue depth/age/drain and capture-to-durable-sealed-save latency (including flush), reporting all failures/backlogs; this is still not a real clipboard test.
+- **M4 measurement scope:** remove `NoActivate` and any claim hidden timing proves visible painted results. Initial measurement is fully hidden `_Build`; it records full query-to-list-update stage times (debounce, IPC, embed, rank, row hydration) as an approximation, compares with the rough one-second goal, and marks visible timing `PENDING_OWNER_WINDOW_TEST` for a later attended window test when the owner is available.
+- **M4 memory/sampling:** include app, sidecar/model and loaded synthetic index in recursive whole-tree samples; start at 100 ms and sample finer if practical, retain raw per-process samples and actual interval, report exact bytes plus MB and MiB without equating 200 MB and 200 MiB, and call the reported peak the highest observed value/lower bound. Prior ~116 MiB at 320 items does not cover finished integration.
+- **M4 targets/budget:** 500 ms warm p95 is a stretch target, not a hard requirement; memory is reported against the unchanged roughly 150–200 MB budget. The 20-minute window is only initial measurement budget and never skips correctness checks; stretch/budget misses are reported separately and do not alter correctness verdicts.
+- **M1/M5 pinned artifacts:** model, tokenizer, configuration, package versions and SHA-256 hashes are pinned in SPEC §2; no cloud, automatic download, fallback or real clipboard/history access.
+
+**Reconciliation done when:**
+- Owner sees complete A1–A12 with implications and gives explicit implementation approval; until then no source/test implementation starts.
+- All later M1–M4 work and gate output follow the superseding corrections above, with correctness evidence independent of measurement budget and visible timing left explicitly pending.
+- `docs/BEKKO_INTEGRATION.md` reports units, sampling interval/raw paths, highest-observed peak and pending visible test honestly; no hidden approximation is labelled visible proof or D40 evidence.
+
+### §21 Approval confirmation — 2026-12-16
+
+**Status: A1–A12 approved with four changes; synthetic harness-only prototype implementation authorized after SPEC revision.** This confirmation supersedes the earlier addendum's 4 MiB cap, full-build activation and secure-deletion wording; it does not approve real clipboard/history or product-picker activation.
+- **A4:** No 4 MiB/item-length exclusion; preserve full storage and searchability using bounded-memory streaming/chunking, refuse over-long queries clearly without truncation, and escalate any unavoidable searchable-content limit.
+- **A5:** Unthresholded results are labelled potentially unrelated; include hard-negative queries and preserve all keyword modes, filters and image app/title metadata search.
+- **A6:** Fixed-snapshot generation activation has a bounded deadline that arrivals cannot extend; retirement removes derived rows only, never original history, with no physical-erasure claim.
+- **A8:** Full residency is allowed only for initial fit-based measurement; bounded-cache or encrypted-store streaming supports growth. All other approved constraints remain, including 500 ms stretch, hidden timing not visible proof, 20-minute measurement budget, pinned artifacts, encryption and no skipped correctness checks.
+
+---
+
+## 22. Picker visual redesign + image thumbnails (2026-12-19)
+
+Spec: `docs/SPEC.md` §11 (assumptions A1–A11 there are the decision record). UI-only slice on `modules/picker.ahk` plus a new `modules/thumbs.ahk`. No capture/storage/paste changes; image bytes never altered, never written to disk by the preview path. HEAD at start: 303a159; docs/* and tests/run_tests.ps1 deliberately uncommitted and left so.
+
+Prior-slice limitation lifted for this slice, by owner request: "documented native control options only, no custom draw" (commit 00fb76f) had left Tab3 and the StatusBar native light. Chosen approach (SPEC A2): substitute dark-capable **native** controls — a Text-control tab strip and a bottom Text status line — rather than custom painting. Still no owner-draw.
+
+### M-UI1 — Thumbnail engine standalone
+
+Files: `modules/thumbs.ahk`, `tests/t_thumbs.ahk`.
+
+Done when:
+- `Thumb.Fit` returns aspect-preserving fits for landscape/portrait/square inputs and a `{ok:false}` for zero-size dimensions; pure, no GDI calls.
+- `Thumb.Letterbox` decodes a synthetic PNG to a 40×40 letterboxed HBITMAP and returns `{ok:false, reason}` (never throws) for junk, truncated and empty bytes.
+- Cache bound holds: inserting 100 entries leaves at most 64 live (placeholder aside) and evicted entries' handles are destroyed (GDI object count stable across churn).
+- A before/after scan of the repo and the temp dir shows no new `.png`/`.bmp`/`.tmp` file was created anywhere by the test.
+
+### M-UI2 — Theme, columns, typography, responsive layout (picker, no images yet)
+
+Files: `modules/picker.ahk`, `tests/t_picker_ui.ahk`. Depends on M-UI1 (ImageList seam), not on M-UI3.
+
+Done when:
+- Hidden `_Build` on a disposable test DB shows exactly three columns — Kind, Item, Age — and no row text contains the old Details content (app name, `x2`, size suffix, pin star).
+- Every control reports the dark palette (window/controls `#2E2E2E`/`#323232`, text `#D8D8D8`); tab strip is Text controls whose labels carry `(count)`; status line is a Text control showing the unchanged `Picker.StatusText` wording.
+- Font is s11 and rows are ~40 px tall; window defaults `w1060 h620`, `+MinSize760x440`.
+- `_OnSize` invoked directly at minimum size: no control overlaps, the right checkbox is inside the client rect (fixing the existing x=730 overflow), and the sum of column widths is within the list width (no horizontal scrollbar).
+- The existing suite `tests\run_tests.ps1` still ends `SUITE_VERDICT=ALL_PASS` (18 files, counts pasted to the report); `t_picker_vague`/`t_picker_similar`/`t_format` untouched and green.
+
+### M-UI3 — Image thumbnails and preview pane
+
+Files: `modules/picker.ahk` (same file as M-UI2 — serialized after it), `tests/t_picker_images.ahk`.
+
+Done when:
+- With a stub loader returning synthetic PNG bytes, an image row carries a non-placeholder thumbnail icon; a text row carries none; a note row (`image_path=""`) gets the placeholder and keeps `[IMAGE NOTE]` preview text.
+- Selecting an image row hides the text Edit and shows the Picture control sized to an aspect-preserving fit of the preview pane; selecting a different (text) row restores the wrapped text preview — both driven from the one `_OnFocus` update point.
+- A loader refusal or junk bytes produce the placeholder icon plus the preview fallback line `[Image preview unavailable: <reason>]`, with no dialog, no crash, no window-suite run.
+- Resizing re-fits the current image preview; `Picker.Close` releases every cached HBITMAP and the ImageList (GDI count returns to baseline).
+- The disk scan again shows zero new image/temp files; more than 64 image rows on screen keeps the thumbnail cache at its bound.
+- With no loader attached, opening and browsing image rows still works (placeholder + text preview), proving the picker has no hard dependency on the product's store.
+
+### M-UI4 — Product wiring and local commit
+
+Files: `clipboard.ahk` (one line), commits.
+
+Done when:
+- `ShowWindow` passes `Store_LoadPicture` to `Picker.AttachImageLoader` beside the existing `Picker.deletePayload` wiring; `clipboard.ahk` diff is that one line.
+- Full regression: `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` with the 18 pass counts pasted, plus the three new tests run directly with their pass counts pasted; `t_store_picker.ahk` NOT run (focus-stealing; owner's call).
+- All new/changed source and tests committed locally (no push; docs/* and tests/run_tests.ps1 untouched by the commit); the owner restarts the app to judge the appearance.
+
+Dependency order: M-UI1 → M-UI2 → M-UI3 → M-UI4. M-UI2's test (t_picker_ui.ahk) and M-UI3's test (t_picker_images.ahk) may be written in parallel once picker.ahk's M-UI3 pass is done, but both touch only their own files.
+
+---
+
+## 23. HTML categorization + picker search UX (2026-12-20)
+
+Spec: `docs/SPEC.md` §11.5 (HTML categorization) and §11.6 (picker search box). Two
+parallel workstreams, disjoint files. **File-overlap note:** workstream 2's two tasks both
+touch `modules/picker.ahk`, so they are serialised; workstream 2's tasks also both touch
+`tests\t_picker_ui.ahk`, likewise serialised. No file is touched by both workstreams, so
+the two workstreams may run concurrently.
+
+Constraints carried from the owner: synthetic data only, never the live history DB or
+live clipboard; no `CF_HTML` blob storage or rich-format replay; picker behaviour only
+while the picker is visible; no migration rewrites existing rows.
+
+### Workstream 1 — markup categorization and identity round-trip
+
+**M-HT1 — byte-identical pipeline trace (evidence first).**
+Files: `tests\t_html_trace.ahk` (new only).
+Done when:
+- Feeding a synthetic single-line `<div class="x">Hello</div>` and a multi-line synthetic
+  document through `Product.IntakeText(...)` on a disposable DB yields
+  `Cards.Full(id)["text_content"]` byte-identical to the input (both samples), and
+  `Fmt.Preview(full, full["text_content"], 30)` differs from the input only by the
+  documented `\r\n`→`\n` normalisation and the `... +N more lines` suffix.
+- The paste path `Recall.Decide(full)` → `PlaceText(s)` → `A_Clipboard` returns the
+  identical bytes for both samples, asserted by reading `A_Clipboard` back inside the test
+  (synthetic clipboard write only, restored at the end; no live copy is read).
+- The report states explicitly for the single-line sample whether any stage changed the
+  bytes, and if so names it; a clean run is the proof the one-line appearance came from
+  the browser, not the pipeline.
+- `kind` recorded for the single-line sample is reported as observed before M-HT2 (expected
+  `text`), then asserted `code` after M-HT2 lands.
+
+**M-HT2 — markup detection rule.**
+Files: `modules\kinds.ahk`. Depends on nothing; independent of M-HT1's result.
+Done when:
+- `Kinds._LooksLikeMarkup` implements §11.5.3 verbatim, and `Kinds.Detect` returns `code`
+  for: single-line `<div class="x">Hello</div>`; a multi-line HTML document; single-line
+  `<p>a</p>`; `</div>`-led closing fragment is **not** required to be markup (documented).
+- `Kinds.Detect` still returns `text` for `"a < b"`, `I paid 5 < 10 for it`, `"<3"`, `"< "`,
+  and for a 200-char prose paragraph containing a stray `<` mid-sentence.
+- `Kinds.Detect` still returns `table` for the existing tab-aligned fixture and for
+  `<table>…</table>` with `hasHtml=true`; `web` still returned for `"Hello world"` with
+  `hasHtml=true` and no markup at position 0.
+- `Kinds.Tidy`/`FingerprintText` for kind `code` leave tags intact (no stripping) and the
+  single-line markup sample fingerprints identically before and after trailing whitespace.
+- `tests\t_kinds.ahk` extended with all the cases above; the file's existing assertions,
+  including "code before web" (`:78`), stay green; `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS`.
+
+Out of scope for workstream 1: editing `modules\capture.ahk` unless M-HT1 proves a real
+alteration (the trace shows capture stores `CF_UNICODETEXT` via `StrGet`, `capture.ahk:354`
+— presumed lossless). If M-HT1 refutes that, M-HT3 is opened for `modules\capture.ahk`
+only, and it blocks M-HT2's completion. **No `html_blob` write is added.**
+
+### Workstream 2 — picker search box
+
+**M-PH1 — placeholder root cause and fix.**
+Files: `modules\picker.ahk`, `tests\t_picker_ui.ahk`. Must run before M-PH2/M-PH3 (same files).
+Done when:
+- The test asserts rendered state, not `.Value`: after `Picker._Build()` + `Show` + a
+  forced `UpdateWindow`, `Picker.searchHint` reports `IsWindowVisible` true while
+  `Picker.search.Value = ""` and focus is not in the box; and false after focusing the box
+  or setting a non-empty value.
+- The root cause is named in the test file's header comment as one of: z-order over the
+  Edit, hint hidden before the first paint, `_UpdateSearchHint` reading focus too early, or
+  `Visible:=false` initial state never re-evaluated — whichever the evidence shows.
+- Regression: `t_picker_ui.ahk:230` (`Value = "Search…"`) still passes and the suite is green.
+
+**M-PH2 — X clear button.**
+Files: `modules\picker.ahk` (serialised after M-PH1), `tests\t_picker_ui.ahk`.
+Done when:
+- With a non-empty query the X control is visible and sits inside the search row without
+  overlapping the Edit's text area; with an empty query it is not visible.
+- Clicking X sets `Picker.search.Value=""`, cancels the pending `_ApplySearch` timer,
+  refreshes immediately, and leaves the hint visible (empty + box not focused, or focused —
+  the documented rule of §11.6.2 item 1 decides).
+- Clicking X never changes the selected row beyond what the refresh does, and never fires
+  `Picker._DeleteSelected`.
+
+**M-PH3 — type-anywhere to search.**
+Files: `modules\picker.ahk` (serialised after M-PH2), `tests\t_picker_ui.ahk`.
+Done when:
+- With the picker visible and the box unfocused, sending a printable key (`a`, `7`, `-`)
+  focuses the box, appends that character, and arms the debounce; results reflect the new
+  query after the timer fires.
+- Every key in §11.6.2 item 4 leaves `Picker.search.Value` unchanged and `_FocusIsSearch()`
+  false; each is asserted individually, including VK_DOWN/UP/HOME/END/NEXT/PRIOR/TAB/
+  RETURN/DELETE/ESCAPE/F1/F12 and Ctrl+any-letter.
+- With the picker hidden, sending a printable key changes nothing and no hotkey is
+  registered or fired (assertion: `Hotkey` never called by the new code path — verified by
+  no new `Hotkey(` occurrence in `picker.ahk`).
+
+### Order and parallelism
+
+| Task | Files | Depends |
+|---|---|---|
+| M-HT1 | `tests\t_html_trace.ahk` | none |
+| M-HT2 | `modules\kinds.ahk`, `tests\t_kinds.ahk` | none (independent) |
+| M-PH1 | `modules\picker.ahk`, `tests\t_picker_ui.ahk` | none |
+| M-PH2 | `modules\picker.ahk`, `tests\t_picker_ui.ahk` | M-PH1 |
+| M-PH3 | `modules\picker.ahk`, `tests\t_picker_ui.ahk` | M-PH2 |
+
+Workstream 1 and workstream 2 run in parallel. Within workstream 2 the three tasks are
+strictly serial because of file overlap. M-HT1 and M-HT2 are independent and may run in
+parallel; M-HT1's trace result is required before the slice is declared complete.
+
+Done when (slice): `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS`, the three picker
+tasks' rendered-state assertions pass in a hidden window run, and no source file outside
+`modules\kinds.ahk`, `modules\picker.ahk` and the two named test files is modified.
+
+---
+
+## 24. Picker freeze evidence + search reset (2026-12-20)
+
+Spec: `docs/SPEC.md` §11.8 (freeze investigation protocol) and §11.9 (search reset).
+Evidence report location: `docs\LOG.md`, section "## 2026-12-20 (orchestrator) - M-FR1 freeze evidence pass: verdict FREEZE_CAUSE=NONE_CONFIRMED" (replaces the planned `docs\FREEZE_EVIDENCE.md`).
+Diagnostic artefacts actually built: `tests\t_freeze_probe.ahk` + `tools\run_freeze_probe.ps1` (planned names were `tests\t_picker_freeze.ahk`). Probe 12/12 PASS; full suite 22/22 ALL_PASS.
+Priority order from the owner: **freeze and search first**, horizontal scrollbar stays open.
+
+**Still-open item, not fixed in this slice:** the horizontal scrollbar is still visible in
+the screenshot. `M-SV1` reports it with a measured column-width sum; fixing it waits for a
+separate slice.
+
+Also still open from `M-UI2`: the picker draws `#32770`-owned dialogs only through
+`ShowWindow`/`AskPin`; no change here.
+
+### M-FR1 — Freeze evidence pass (no fix, evidence only) — **COMPLETE**
+
+Status: **COMPLETE**. Evidence report lives in `docs\LOG.md` ("M-FR1 freeze evidence pass",
+ending `FREEZE_CAUSE=NONE_CONFIRMED`). Artefacts as built: `tests\t_freeze_probe.ahk` +
+`tools\run_freeze_probe.ps1` (planned names below were `t_picker_freeze.ahk` /
+`docs\FREEZE_EVIDENCE.md`). Probe: 12/12 PASS; full suite 22/22 ALL_PASS.
+Mechanism verdicts recorded in that LOG section:
+- stuck `refreshing` flag: REPRODUCED-shape / trigger-UNPROVEN;
+- `OnMessage` stacking: REFUTED; timer starvation: REFUTED; sqlite blocking: REFUTED (WAL +
+  `busy_timeout=3000`); `FileDelete` crash: REFUTED (all 6 sites `FileExist`-guarded);
+- `#32770` from unguarded dismissal: REFUTED (real watcher tick is self-guarded; any throw
+  would log+exit via `OnError(Fatal)`, not freeze);
+- stray debounce: REPRODUCED and FIXED in M-SR1.
+
+Post-sweep freeze note (M-SV1 follow-up): the authorized live sweep ran the owner
+repro-shape sequence (tab cycles + image preview) without pausing or reproducing the
+freeze — the trigger remains UNPROVEN, freeze stays OPEN.
+
+Owner repro shape (verbatim, `docs\INTERVIEW.md` A2): ordinary use — opened the manager,
+switched tabs, viewed image and web entries, clicked images to check previews, switched tabs
+again — then frozen: completely unresponsive, window still dismissable. Note: not search
+typing, not idle. Orchestrator analysis: dismissable-while-controls-dead matches probe P1's
+stuck-`refreshing` no-op shape; trigger still UNPROVEN. Suspicion class narrows to the
+image/thumbnail render + tab-switch path (e.g. `_Refresh`/`_MoveSelection` per-row preview
+load on tab change) — the next probe should target that path specifically (timer/flag
+lifetime across image-row preview click + rapid tab switches), still evidence-first.
+
+Historical plan text (kept, not re-executed):
+
+Files: `docs\FREEZE_EVIDENCE.md` (new), `tests\t_picker_freeze.ahk` (new). **No source file
+is edited in this milestone.** Reads `docs\logs\startup_error.txt` if present.
+
+Done when:
+- `docs\FREEZE_EVIDENCE.md` reads `logs\startup_error.txt` (contents or "absent") and states
+  whether the process died by `OnError(Fatal)`/`ExitApp` or survived with the window dead;
+  a surviving process with an error line logged is reported as a contradiction, not resolved
+  by prose.
+- Each SPEC §11.8.2 mechanism (6 of them) is marked CONFIRMED or REFUTED with the artefact
+  that decided it: for the headless ones, the test's printed measurement; for the dialog and
+  LIVE ones, the enumeration/log excerpt or the explicit line "not reachable headless —
+  requires LIVE".
+- `tests\t_picker_freeze.ahk` proves headless: (a) 200 `_OnSearchChanged` bursts including
+  0 ms and 250 ms gaps leave `Picker.refreshing = false` and `Picker.refreshPending = 0` at
+  the end of every burst and `_Refresh` ran at least once per burst; (b) 20 `Open`/`_Dismiss`
+  cycles leave no callback firing while hidden after the first `_CheckFocusLost`
+  self-cancel — asserted by a counter that must stop growing; (c) a stray `WM_KEYDOWN` and
+  `WM_MOUSEWHEEL` posted to the destroyed window after `Close` throws nothing and logs
+  nothing; (d) after `Close` and a second `Open`, each `WM_KEYDOWN` increments the handler
+  counter exactly once (bound-once assertion).
+- `tests\t_picker_freeze.ahk` includes a timing section on 500 synthetic image rows that
+  prints `refresh_ms_total`, `refresh_ms_max_row`, `loader_ms_max`, and passes at
+  `refresh_ms_total <= 250` with every individual row `<= 50 ms`; the numbers are pasted
+  into the report verbatim. If the ceiling fails, the milestone still passes **as
+  evidence** — the failure is recorded as CONFIRMING mechanism 1 and M-FR2 becomes
+  mandatory.
+- The report ends with one line: `FREEZE_CAUSE=<mechanism id | NONE_CONFIRMED>` and, when
+  it is `NONE_CONFIRMED`, requests exactly one LIVE session: open/close the picker 10 times,
+  type and dismiss each way, then paste the log.
+
+### M-FR2 — Confirmed-cause fix — **SKIPPED** (not failed; no cause confirmed)
+
+Status: **SKIPPED**. `M-FR1` returned `FREEZE_CAUSE=NONE_CONFIRMED`, so nothing here was
+executed; the freeze stays **OPEN** with `tests\t_freeze_probe.ahk` as the standing gate.
+Owner repro shape now on record (`docs\INTERVIEW.md` A2, summarised in M-FR1) narrows the
+suspicion class to the image-preview / tab-switch path, but that is a lead, **not** evidence
+naming a cause — so this milestone remains SKIPPED until a probe confirms a mechanism. Naming
+the trigger still needs a confirmed probe cause; the M-SV1 live sweep is COMPLETE and did not reproduce the freeze.
+
+Historical plan text (retained, not re-executed):
+
+Files: `modules\picker.ahk`, `tests\t_picker_freeze.ahk`. **Blocked unless `M-FR1` names a
+cause.** Depends on M-FR1.
+
+Done when:
+- The fix names, in a comment above it, the mechanism id from SPEC §11.8.2 and the artefact
+  from `docs\FREEZE_EVIDENCE.md` that proved it; the diff touches only the confirmed path.
+- The regression test added in this milestone fails on the pre-fix file (stated with the
+  failing assertion quoted) and passes after it — a fix without a failing-first assertion is
+  not accepted.
+- `Picker.Close` unregisters both `OnMessage` handlers registered in `_Build` and clears
+  `refreshing`/`refreshPending` (SPEC §11.8.3 item 4), asserted by a `WM_KEYDOWN` after
+  `Close` having no effect and by the flags reading `false`/`0`.
+- `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` and the new test's counts are pasted;
+  `Picker.Open`/`Close`/`_Dismiss`/`_OnPick` signatures are byte-identical in the diff.
+- If `M-FR1` reported `NONE_CONFIRMED`, this milestone is **skipped, not failed**, and the
+  freeze stays open with the inert diagnostics in `t_picker_freeze.ahk` as the standing gate.
+
+### M-SR1 — Search reset on every dismissal path — **COMPLETE** (commit `7592b66`, parent `78f2dd6`)
+
+Status: **COMPLETE**, committed locally as `7592b66` (parent `78f2dd6`). Net slice decision:
+M-FR1 COMPLETE, M-FR2 SKIPPED (not failed), M-SR1 COMPLETE, M-SV1 COMPLETE (live sweep 31/31).
+Delivered as planned, spec-letter aligned:
+`Picker._ResetSearchState()` added (single reset point: query/hint/X only, filters untouched);
+new `Picker.Hide()` wired through `Open`/`Close`/`_OnPick`/`_Dismiss`, with `LockNow`
+delegating to `Hide()`; `clipboard.ahk` `ShowWindow` hide path now calls `Picker.Hide()`
+(the sanctioned one-line diff); `_OnPick` reset runs strictly AFTER `onPick.Call` per SPEC
+A11.9-2 item 5. Tests: `tests\t_picker_ui.ahk` section 10, 165/165; suite ALL_PASS 22/22.
+
+Files: `modules\picker.ahk`, `tests\t_picker_ui.ahk`. Independent of M-FR1; do **not** run
+concurrently with M-FR2 on the same file.
+
+Done when:
+- `Picker._ResetSearchState()` exists as the single reset point and is called from
+  `_Dismiss`, `LockNow`, `_OnPick`, `Close`, and the `ShowWindow` hide path
+  (`clipboard.ahk:299` — the one-line `Picker.gui.Hide()` becomes a call that also resets;
+  if that needs a new picker method, `Picker.Hide()` is added and `ShowWindow` calls it, and
+  the `clipboard.ahk` diff is that one line).
+- Headless, for each of the six SPEC §11.9.2 item 1 paths: with `search.Value = "abc"`
+  and a pending debounce, the path leaves `search.Value = ""`, `searchHint.Visible = true`,
+  `clearBtn.Visible = false`, and no queued `_ApplySearch` fires afterwards (assert by
+  sleeping past 180 ms and asserting the refresh counter did not change).
+- The reset preserves filters: after `SelectTab(4)`, time combo `3`, `vagueCtl` checked,
+  a dismissal + reset + `Open` still reports `kind` unchanged, `sinceUs` unchanged,
+  `vague = true`.
+- `_OnPick` order is asserted with a stub `onPick` that records the id, the current
+  `search.Value` **at call time**, and the picker's visibility: the callback sees the id it
+  was given and the window already hidden; the query is cleared afterwards.
+- Clicking a result with a query typed pastes correctly: the stub's recorded id matches the
+  selected row and `Picker.rows`/selection are unchanged by the reset.
+
+### M-SV1 — Verification sweep: X button, placeholder, type-anywhere, no-overlap — **COMPLETE** (live sweep 31/31)
+
+Status: **COMPLETE**. Owner-authorized live sweep ran clean: verdict
+`LIVE_SWEEP :: PASS :: PASS_COUNT=31 FAIL_COUNT=0 | ALL_ASSERTIONS_PASS`, exit=0
+(full report: `docs\LOG.md` "M-SV1 live sweep"). All live items live-verified:
+placeholder render proof (hint hidden while focused, visible + non-zero after focus
+leaves an empty box); X button lifecycle; real-keystroke typing into the search box;
+REAL Escape dismissal with focus restore + query reset; owner repro-shape sequence
+(Images tab → image-row select + preview → Web → Links → All) with the picker holding
+foreground and the refresh flag clear afterwards; programmatic pick (hide + focus
+restore + reset); re-show works; zero `#32770` dialogs from the sweep process.
+Harness `tools\live_sweep.ahk` (disposable window, synthetic DB, no history recorded)
+is gitignored. Per owner instruction A1: the sweep did NOT reproduce the freeze and
+promises nothing about it — the cause stays open.
+
+Files: `tests\t_picker_ui.ahk` only. Verification of already-shipped §11.6 behaviour; **no
+source change expected**. If an assertion fails, the failing state is reported and a fix is
+queued as a new milestone rather than patched here.
+
+Done when:
+- Placeholder: `_Build` + `Show` + forced `UpdateWindow` shows `searchHint` visible with
+  `search.Value = ""` and focus outside the box, and hidden after a click into the box —
+  asserted on rendered state (`IsWindowVisible`), not on `.Value`.
+- X: visible exactly when `search.Value != ""`; clicking it empties the box, cancels the
+  debounce, refreshes immediately, leaves the hint per §11.6.2 item 1, and never calls
+  `Picker._DeleteSelected` (asserted with a counter).
+- Type-anywhere: with the box unfocused, `a`, `7`, `-` each focus the box, append the
+  character and arm the debounce; every exclusion key of §11.6.2 item 4 leaves
+  `search.Value` unchanged and `_FocusIsSearch()` false, asserted individually; with the
+  picker hidden nothing changes and no `Hotkey(` call is added to `picker.ahk`.
+- No-overlap: `_OnSize` driven directly at 760×440 and at 1060×620 reports no overlapping
+  control rectangles for the search row (Edit, X, combo, both checkboxes) and at least one
+  test that would fail if `clearBtn` were moved back to the fixed `x416`.
+- Horizontal scrollbar: the test prints the column-width sum against the list client width
+  and `SM_CXVSCROLL`; the result is recorded in the report as still-open evidence, and this
+  milestone does not assert its absence (that belongs to the deferred fix).
+- `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` with the touched file's counts pasted.
+
+### Order and parallelism
+
+| Task | Files | Depends | Headless? |
+|---|---|---|---|
+| M-FR1 | `tests\t_freeze_probe.ahk` (+ `tools\run_freeze_probe.ps1`), report in `docs\LOG.md` | none | partly — LIVE items labelled |
+| M-FR2 | `modules\picker.ahk`, `tests\t_freeze_probe.ahk` | M-FR1 only if confirmed — **SKIPPED** | headless |
+| M-SR1 | `modules\picker.ahk`, `clipboard.ahk` (1 line), `tests\t_picker_ui.ahk` | none — **COMPLETE** `7592b66` | headless |
+| M-SV1 | `tests\t_picker_ui.ahk` (LIVE harness `tools\live_sweep.ahk`, gitignored) | M-SR1 (same file, serialised) — **CLOSED: COMPLETE, live sweep 31/31** | headless + LIVE |
+
+Actual execution: M-FR1 ran first; M-SR1 landed on top of it (commits `7592b66` and
+`b589076`). M-FR2 was skipped because no cause was confirmed; the freeze stays OPEN, its
+repro shape recorded from `docs\INTERVIEW.md` A2, and the live sweep neither reproduced nor
+explained it. M-SV1 live sweep passed clean (31/31, exit=0) and is CLOSED; report in
+`docs\LOG.md` "M-SV1 live sweep".
+
+M-FR1 runs first and alone (its result decides whether M-FR2 exists at all). M-SR1 may run
+in parallel with M-FR1 because they share no file. `M-FR2` and `M-SV1` must not overlap
+`M-SR1` on `modules\picker.ahk` / `tests\t_picker_ui.ahk`. LIVE-labelled checks: the
+`#32770` dialog enumeration, and one manual session reproducing the original dismissal
+sequence.
+
+Done when (slice) — current reality: `M-FR1`'s `FREEZE_CAUSE=` verdict line exists in the
+`docs\LOG.md` M-FR1 section; `M-SR1` assertions pass and are committed (`7592b66`,
+`b589076`); `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` (22/22); `M-SV1` is
+**COMPLETE** — live sweep 31/31 clean (report in `docs\LOG.md` "M-SV1 live sweep"),
+report-exactly-what-passed, no claim that it reproduces or explains the freeze. The
+freeze stays OPEN with the probe as the standing gate; the horizontal scrollbar remains an
+open item.
+
+## Slice: M-PV-MONO - preview pane monospace, no wrap (owner diagram report 2026-12-21)
+- Files: modules\picker.ahk (preview Edit options + font, comment), tests\t_picker_ui.ahk (source assertions + live font-advance check).
+- Done when: preview Edit created with "ReadOnly -Wrap +HScroll vscroll" and font Consolas s10; a headless check on the live control proves the preview font's glyph advance for space equals its advance for U+2500 / U+2502 (a diagram stays column-aligned); t_picker_ui passes; tests\run_tests.ps1 -> SUITE_VERDICT=ALL_PASS; product commit touches modules\picker.ahk only. Paste path untouched (already byte-exact, proven by the owner's saved file). Commit f92ef0c. Superseded for wrap policy by §12.3.2 (prose wraps again); the advance-equality rule survives.
+
+## 25. Diagram-safe paste + percentage window + no scrollbars + settings gear (2026-12-22)
+
+Spec: `docs/SPEC.md` §12 (decisions D-paste/sizing/bars/preview/settings there). HEAD
+at start: current tip of the M-PV-MONO line (commits `b365423`, `f92ef0c` stay closed).
+Constraints: synthetic data and fake writers only — **no test ever touches the real
+clipboard, `clipboard_vault.db`, or the running app** (it live-reloads scripts on
+save); no `Gui.Show` in probes; `docs/*` and `tests/run_tests.ps1` stay uncommitted.
+
+Owner answers (verbatim): "Formatted + plain" (CF_HTML `<pre>` next to untouched plain
+text, **no backticks**); "Use margin and percentages screen… We can get rid [manual
+size] behavior. Maybe add gear icon options (shouldn't dismissed clicking outside
+window)"; "Hide all bars… Make sure it's not needed non wrapping diagrams and table
+content"; gear scope = full settings window. Wrapping: prose wraps, **only tables and
+diagrams** stay no-wrap (corrects M-PV-MONO's all-kinds no-wrap).
+
+### M-RT1 — Rich paste engine (modules/richpaste.ahk + modules/recall.ahk + tests/t_richpaste.ahk)
+
+Files: `modules/richpaste.ahk` (NEW), `modules/recall.ahk`, `tests/t_richpaste.ahk`
+(NEW). `clipboard.ahk` is NOT touched here (belongs to M-RT4).
+
+Done when:
+- `RichPaste.Build` produces a blob whose parsed `StartHTML/EndHTML/StartFragment/
+  EndFragment` (t4b parser semantics, byte offsets) satisfy all ordering invariants,
+  the `<!--StartFragment--><!--EndFragment-->` markers sit OUTSIDE the fragment
+   range (`StartFragment` = first byte after `<!--StartFragment-->`, `EndFragment`
+   = first byte of `<!--EndFragment-->`; standard CF_HTML convention),
+  and the `<pre>` content is escaped only for `& < >`.
+- Byte round trip: decoding the `<pre>` block and unescaping yields bytes identical to
+  the input for: the owner-shaped 77-char/37-line diagram, text with CRLF, tabs,
+  Turkish characters, box-drawing glyphs, and a 1 MB synthetic text (no cap).
+- `Recall.Payload` carries `kind`; `Recall.Arm(writer)` alone behaves byte-for-byte as
+  today (existing t_recall cases stay green); with `Arm(writer, richWriter)`,
+  kind `code`/`table` calls `richWriter.Call(text)` and never the plain writer, any
+  other kind calls the plain writer only, and both writers' received arguments are
+  asserted exactly (fake writers).
+- `RichPaste.PlaceBoth` is never called by the test (product-only real-clipboard
+  function; the test asserts the builder + gating layer only).
+- `tools\run_one_test.ps1 t_richpaste` prints `ALL_PASS`; no clipboard API call exists
+  in the test file.
+
+### M-RT2 — Picker layout: percentage size, hidden bars, per-kind preview, 52-px rows (modules/picker.ahk + tests/t_picker_size.ahk + tests/t_picker_bars.ahk + tests/t_picker_ui.ahk)
+
+Files: `modules/picker.ahk` (sole owner this slice), `tests/t_picker_size.ahk` (NEW),
+`tests/t_picker_bars.ahk` (NEW), `tests/t_picker_ui.ahk` (MODIFIED). Depends on
+nothing; independent of M-RT1/M-RT3.
+
+Done when:
+- `Picker._SizeForWork(ww, wh, wpct, hpct)` is pure and: 1920×1040@85/80 → 1632×832
+  centred; a 800×600 work area clamps to the minimum then to the work area; pct
+  bounds 30–100 enforced; `ConfigureSize` stores the values `_SizeForWork` uses.
+- The built (hidden) Gui has no resize style bits (`+Resize`/`+MinSize` removed);
+  `Open` applies `_SizeForWork` every time — reopening after any size change yields
+  the percentage size again (the "snaps back" behaviour is gone).
+- All four scrollbars absent: style-bit assertions for the ListView and both preview
+  Edits; wheel/keyboard scrolling proven alive (list pagination past page one;
+  preview scroll moves the first visible line, including via the `_OnWheel` preview
+  branch); column widths re-fit with no overflow at minimum and percentage sizes
+  (closes the §24 open item).
+- Prose kinds preview wrapped Segoe UI s13; kind `code`/`table` preview no-wrap
+  Consolas with auto-fit from [12,11,10,9] using the live advance-equality rule
+  (space == U+2500 == U+2502, measured with GetTextExtentPoint32W on the control's
+  font — no `Gui.Show`); at the percentage size on a 1920×1040 work area the
+  synthetic 77-char line renders within the pane inner width with zero horizontal
+  overflow; the M-PV-MONO advance-equality check still passes at the chosen size.
+- ImageList cell and placeholder are 52×52; `Thumb.Letterbox` callers pass 52
+  (`t_thumbs.ahk`'s own letterbox cases stay green, unchanged); `t_picker_ui.ahk`
+  updated for the new row height, preview Edits and gear row without overlap.
+- Gear button exists in the top row, placed by `_OnSize` inside the client rect at
+  minimum and percentage sizes; clicking it calls the attached opener and sets
+  `Picker.settingsOpen`; `_CheckFocusLost` returns early while the flag is true;
+  every hide path (`_Dismiss`, `Hide`, `_OnPick`, `LockNow`, `Close`) clears it.
+- `tools\run_one_test.ps1 t_picker_size` / `t_picker_bars` print `ALL_PASS`;
+  `t_picker_ui` stays green after its updates.
+
+### M-RT3 — Settings keys + settings window (modules/settings.ahk + modules/settingsui.ahk + tests/t_settings_ui.ahk)
+
+Files: `modules/settings.ahk`, `modules/settingsui.ahk` (NEW),
+`tests/t_settings_ui.ahk` (NEW). Independent of M-RT1/M-RT2 files.
+
+Done when:
+- `Settings.defaults` gains `picker_width_pct=85`, `picker_height_pct=80`; values
+  outside 30–100 produce a problem line and fall back to the default (the
+  `lock_minutes` pattern); the round trip through `Save`/`Load` preserves unknown
+  keys as today.
+- `SettingsUi` (built hidden in tests, never shown) renders one control per key of
+  §12.5.1, opens owned by the picker hwnd, and closes only via its Save/Close/Esc
+  handlers.
+- Save: invalid input (wrong type, out-of-range pct, non-choice lock value) refuses
+  the write and shows the problem inline (no MsgBox); a valid save writes
+  `Settings.Save`, round-trips through `Settings.Load` on a temp ini, and updates the
+  handed-in values Map in place.
+- The apply-time hint lists the §12.5.5 live/next-launch split; `vault_file` is a
+  plain editable path; no PIN or secret appears in any control or output.
+- `tools\run_one_test.ps1 t_settings_ui` prints `ALL_PASS`.
+
+### M-RT4 — Product wiring, regression, commit (clipboard.ahk only)
+
+Files: `clipboard.ahk` (the only clipboard.ahk edits this slice). Depends on
+M-RT1, M-RT2, M-RT3.
+
+Done when:
+- `ShowWindow` reads `picker_width_pct`/`picker_height_pct` from `load.values` and
+  calls `Picker.ConfigureSize` before `Open`; `Recall.Arm(PlaceText, PlaceRich)`
+  with `PlaceRich(s) := RichPaste.PlaceBoth(s)`; gear wired through
+  `Picker.AttachSettingsOpener(...)` with an `onClosed` callback clearing
+  `Picker.settingsOpen`; plain-only kinds keep `A_Clipboard := s` byte-for-byte.
+- Manual verification handed to the owner (not automated): paste the diagram into
+  Google Docs and one AI chatbox — diagram intact; paste the same into Notepad —
+  identical plain bytes; window sized ~85%×80% centred with no scrollbars; gear
+  opens settings, outside clicks dismiss nothing, save round-trips.
+- `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` (counts pasted; the three new
+  tests run individually too); `t_store_picker.ahk` still NOT run without owner go.
+- All changed source and tests committed locally (no push; docs/* and
+  tests/run_tests.ps1 untouched by the commit); the owner restarts the app.
+
+### Order and parallelism
+
+| Task | Files | Depends | Lane |
+|---|---|---|---|
+| M-RT1 | richpaste.ahk (NEW), recall.ahk, t_richpaste.ahk (NEW) | none | A |
+| M-RT2 | picker.ahk, t_picker_size.ahk (NEW), t_picker_bars.ahk (NEW), t_picker_ui.ahk | none | B |
+| M-RT3 | settings.ahk, settingsui.ahk (NEW), t_settings_ui.ahk (NEW) | none | C |
+| M-RT4 | clipboard.ahk | M-RT1 + M-RT2 + M-RT3 | last |
+
+M-RT1/2/3 share no file and may run as three parallel lanes; each lane's tests are
+its own files. The only cross-lane contract is §12.1.3 (recall routing seam) and
+§12.5.7 (settings opener seam), both fixed in SPEC §12 before any lane starts.
+
+Done when (slice): every M-RT milestone's checklist passes; full suite
+`SUITE_VERDICT=ALL_PASS`; plain-text bytes unchanged everywhere; no test touched the
+real clipboard, the vault, or the running app; owner live-verifies the Google Docs /
+AI-chatbox paste after restart.
+
+## 26. Settings readability + picker wheel + preview font size (2026-12-22, post-8e45765 owner feedback)
+
+Spec: `docs/SPEC.md` §13 (labels/hover table §13.4, wheel design §13.2, font key
+§13.3). HEAD at start: `8e45765`. Same constraints as §25: synthetic data, fake
+writers, no `Gui.Show` in tests, no real clipboard / vault / running app;
+`docs/*` and `tests/run_tests.ps1` stay uncommitted; per-test runner
+`powershell -NoProfile -File tools\run_one_test.ps1 <test>`, full suite
+`powershell -NoProfile -File tests\run_tests.ps1`.
+Lanes are file-disjoint: **W1** (settings) and **W2** (picker) run in parallel,
+**W3** (clipboard.ahk wiring) runs last, after W1+W2 are green. No file is
+touched by two lanes.
+
+### W1 — Settings key + settings window redesign + tests (Lane W1: modules/settings.ahk → modules/settingsui.ahk → tests/t_settings_ui.ahk)
+
+Files: `modules/settings.ahk` (add `preview_font_size`, default 14, range 10–28,
+refusal = pct pattern), `modules/settingsui.ahk` (sole owner of the redesign),
+`tests/t_settings_ui.ahk` (MODIFY: keep every existing green assertion). Order
+inside the lane: settings.ahk first, settingsui.ahk after it, test file last.
+
+Done when:
+- `Settings.Load` on a temp ini returns `preview_font_size=14` when absent;
+  `preview_font_size = 200` and `= abc` each produce a problem line and the
+  default value; unknown keys still round-trip (existing cases stay green).
+- Built hidden: every one of the 18 rows carries the §13.4 plain-English label
+  (no underscore, no parenthetical text in any visible label); every control's
+  options (`_CtlOpts`) include `cD8D8D8` (the two checkbox rows included); no
+  control rect intersects another and every rect is inside the client rect; the
+  Save and Close button rects are side by side with ≥12 px gap, both inside;
+  there is no top-hint control (apply timing lives in hover info).
+- `SettingsUi.Info(key)` for all 18 keys contains the technical key name and
+  plain-English text; `SettingsUi._HoverTextFor(cx, cy)` maps a point inside
+  each row's control rect to that key's info and returns "" for points outside
+  every row; the WM_MOUSEMOVE handler is registered on build and inert after
+  `CloseOpen`/destroy (registered-state testable via a static seam).
+- Save path: `preview_font_size` outside 10–28 refuses the write with a status
+  line starting "Preview Font Size (preview_font_size):"; valid save round-trips
+  a temp ini and updates the values Map in place (existing assertions stay
+  green); no MsgBox anywhere in the file.
+- Gate (one line): `powershell -NoProfile -File tools\run_one_test.ps1 t_settings_ui`
+  → `ALL_PASS`.
+
+### W2 — Picker wheel + bar guarantee + preview font application + tests (Lane W2: modules/picker.ahk → tests/t_picker_wheel.ahk NEW + t_picker_bars.ahk + t_picker_ui.ahk MODIFY)
+
+Files: `modules/picker.ahk` (sole owner: `_WheelList`, `_EnsureBarsStripped`
+choke point replacing the two ad-hoc re-strip sites, probe + recorded fallback,
+`ConfigurePreviewFont`, `_Build` prose font, mono candidate cap),
+`tests/t_picker_wheel.ahk` (NEW), `tests/t_picker_bars.ahk` (MODIFY),
+`tests/t_picker_ui.ahk` (MODIFY, existing assertions kept; only the two
+preview-font assumptions updated). Order: picker.ahk first, then the three
+test files (any order).
+
+Done when:
+- Probe recorded in `docs/CHANGES.md`: hidden list with style bits stripped —
+  either `LVM_SCROLL` moves `LVM_GETTOPINDEX` both directions (variant A) or
+  the selection-based fallback is the recorded variant (variant B); whichever
+  ships, the assertions below run against it.
+- Wheel over list, hidden build driven via `Picker._WheelList`: one down notch
+  scrolls 3 rows (top index +3), one up notch scrolls −3; down notch at the
+  last loaded row with `total > loaded` loads the next page (`_Refresh(false)`
+  seam) exactly once; wheel-up at top index 0 is a no-op; preview branch still
+  scrolls (existing `t_picker_ui` regression).
+- Bar guarantee after each step of {arrow-down to last row, wheel-down to
+  pagination, wheel to end, wheel-up to top, `_Refresh(true)`, `_OnSize`}:
+  ListView style AND EX bits `& 0x00300000 == 0` — checked after every step,
+  which is exactly the regression that made a scrollbar appear in the owner's
+  video.
+- `ConfigurePreviewFont(14)` default: `_Build` sets the prose preview font to
+  Segoe UI s14 (was s13); `ConfigurePreviewFont(10)` caps the mono auto-fit
+  candidate list to [10, 9]; `ConfigurePreviewFont(28)`/default leaves
+  [12, 11, 10, 9]; the advance-equality (space == U+2500 == U+2502) and
+  pane-fit checks stay green at the chosen size.
+- Gates (one line each):
+  `powershell -NoProfile -File tools\run_one_test.ps1 t_picker_wheel` → `ALL_PASS`;
+  `powershell -NoProfile -File tools\run_one_test.ps1 t_picker_bars` → `ALL_PASS`;
+  `powershell -NoProfile -File tools\run_one_test.ps1 t_picker_ui` → `ALL_PASS`.
+
+### W3 — Product wiring, regression, commit (Lane W3: clipboard.ahk only; depends on W1 + W2)
+
+Files: `clipboard.ahk` (the only clipboard.ahk edit this slice). Depends: W1,
+W2 (both lanes green).
+
+Done when:
+- `ShowWindow` reads `preview_font_size` from `load.values` and calls
+  `Picker.ConfigurePreviewFont(...)` before `Picker.Open`, next to the existing
+  `ConfigureSize` call; no other behaviour change in clipboard.ahk.
+- Full suite `powershell -NoProfile -File tests\run_tests.ps1` →
+  `SUITE_VERDICT=ALL_PASS`; `t_store_picker.ahk` still NOT run without owner go.
+- Manual verification handed to the owner (not automated): settings window —
+  plain-English labels, light-on-dark checkbox rows, no overlaps, Save/Close
+  side by side, hover boxes show per-key info incl. key name; picker — wheel
+  scrolls both directions over the list, next page loads at the end, no
+  scrollbar appears after arrow navigation; preview text visibly larger at
+  default 14.
+- Changed source and tests committed locally (no push; `docs/*` and
+  `tests/run_tests.ps1` untouched by the commit); owner restarts the app.
+
+Done when (slice): W1, W2, W3 checklists all pass; full suite ALL_PASS; no test
+touched the real clipboard, the vault, or the running app; owner live-verifies
+settings readability, list wheel, and preview size after restart.
+
+## 27. List mangle fix + dark scroll bars + universal mono preview + Del proof + import/export (2026-12-22, post-746f2d0 owner feedback)
+
+Spec: `docs/SPEC.md` §14 (assumptions A14-1…A14-8 there; A14-1 is the top
+rejectable item). HEAD at start: `746f2d0` (slice 13 shipped). Same constraints as
+§26: synthetic data, disposable temp DBs, fake writers/dialogs, no `Gui.Show` in
+tests, no real clipboard / vault / running app / real `history.db`; `docs/*` and
+`tests/run_tests.ps1` stay uncommitted; per-test runner
+`powershell -NoProfile -File tools\run_one_test.ps1 <test>`, full suite
+`powershell -NoProfile -File tests\run_tests.ps1`.
+
+**Supersession note:** this slice **supersedes §13.2's strip-the-bars approach**
+(owner: "Just make dark. Flickering annoys me more."); **§13.2.4's fallback is
+dead**. Also dead: §12.3.1's all-bars-hidden guarantee (vertical bar stays, themed
+dark), §12.3.3 / §13.3.3 mono auto-fit (`_MonoFit`/`_ApplyMonoFit` deleted) and
+§12.3.6's clipped-overflow consequence. The bar assertions in `t_picker_bars.ahk`
+and the wheel assertions in `t_picker_wheel.ahk` are inverted/repointed by this
+slice; the §12.3.5 column-fit guarantee stays.
+
+Lanes are file-disjoint: **A** (picker) runs first with a probe gate, **B**
+(transfer) and **C** (settingsui) run in parallel with A (C depends only on the
+§14.4 seam contract, not on B's code), **D** (clipboard.ahk wiring) runs last after
+A+B+C. No file is touched by two lanes.
+
+### Lane A — Picker: dark bars, whole-row wheel, universal mono preview, delete status (probe gate first)
+
+Files: `modules/picker.ahk` (sole owner this slice), `tests/t_picker_wheel.ahk`
+(MOD), `tests/t_picker_bars.ahk` (MOD), `tests/t_picker_ui.ahk` (MOD),
+`tests/t_picker_delete.ahk` (NEW). Order: probe → picker.ahk → the four test files.
+
+Done when:
+- Probe recorded in `docs/CHANGES.md`: hidden list with dark theming applied, wheel
+  `dy = 3 × LVM_GETITEMSPACING` pitch moves `LVM_GETTOPINDEX` (0x1027) exactly +3
+  per down notch and −3 per up notch (exact-multiple proxy for the half-glyph
+  mangle); if exact-multiple scrolling is unachievable with `LVM_SCROLL`, the
+  selection-based variant is the recorded shipping variant and the same top-index
+  assertions run against it.
+- Source scan: `picker.ahk` contains no `_StripScrollbars` / `_EnsureBarsStripped`
+  and no `SetWindowPos` bar-churn call; `t_picker_bars.ahk` asserts after every step
+  of the former §13.2.5 sequence (arrow-down to last row, wheel pagination, wheel to
+  end, wheel-up to top, `_Refresh(true)`, `_OnSize`) that `style & 0x00200000 != 0`
+  (vertical bar present), the strip churn is gone, and the §12.3.5 column re-fit
+  still yields no horizontal overflow at minimum and percentage sizes.
+- Dark theming applied to the ListView and both preview Edits at `_Build` via
+  documented system theming; any refused call is recorded in `docs/CHANGES.md`,
+  never thrown.
+- Wheel: 3 rows per notch both directions via the exact pitch; pagination load at
+  the last row, wheel-up at top as a no-op, and the preview wheel branch unchanged
+  (existing regressions stay green).
+- Preview: both Edits Consolas s<preview_font_size> in `_Build` (default 14 flows
+  through the unchanged `preview_font_size` path); `_MonoFit`/`_ApplyMonoFit` gone;
+  prose wraps, code/table stay no-wrap; `t_picker_ui.ahk` font assertions updated,
+  all other green assertions untouched.
+- Delete: after `_DeleteSelected` on a disposable DB the status line shows
+  "Item deleted permanently."; `t_picker_delete.ahk` proves list row + `items` row +
+  payload file gone (real `DeletePayload` semantics on temp paths; a `vault:`-shaped
+  payload delegated through `Picker.deletePayload` with the call recorded) and that
+  Del with focus in the search box is still swallowed.
+- Gates: `run_one_test.ps1 t_picker_wheel` / `t_picker_bars` / `t_picker_ui` /
+  `t_picker_delete` → `ALL_PASS`.
+
+### Lane B — Transfer module (export/import engine)
+
+Files: `modules/transfer.ahk` (NEW), `tests/t_transfer.ahk` (NEW). Order:
+transfer.ahk → t_transfer.ahk. Parallel with lanes A and C; lane D waits on it.
+
+Done when:
+- Export: `Transfer.Export` on a temp DB writes a file that opens via `ATTACH` in
+  the test and whose `items` rows equal the source rows exactly; an unwritable path
+  returns `{ok:false, reason}` — inline-refusal contract, never a throw.
+- Import: on a temp DB with pre-existing rows, overlapping fingerprints are skipped
+  and new rows inserted; no existing row is modified or deleted (row-by-row
+  before/after assert); imported/skipped counts exact; a schema mismatch refuses
+  with nothing written; an empty source (0 items) imports 0/0 cleanly.
+- Vault shape: the same operations work on an in-memory DB
+  (`SQLiteTest.InitMemory`); the returned contract lets the caller mark the store
+  dirty (asserted via a recorded stub).
+- Tests touch only temp files — never `history.db`, the vault, or the real
+  clipboard; gate: `run_one_test.ps1 t_transfer` → `ALL_PASS`.
+
+### Lane C — Settings window: Export…/Import… buttons + seams
+
+Files: `modules/settingsui.ahk`, `tests/t_settings_ui.ahk` (MOD). Parallel with A
+and B (depends only on the frozen §14.4 seam contract).
+
+Done when:
+- New "Export…" / "Import…" button row placed without overlap (existing no-overlap
+  assertions extended) inside the client rect; hover info present, including the
+  unencrypted-export warning and the new preview_font_size text: "Text size of both
+  preview panes (monospace, 10–28). `Key: preview_font_size.` Applies at the next
+  open."
+- File selection goes through the injected `SettingsUi.AttachFilePicker(fn)` seam —
+  no `FileSelect` call reachable in tests; results and refusals land in the inline
+  status line ("Exported N items to <file>.", "Imported N, skipped M.",
+  "File is not a compatible clipboard history export.", "No open history."); no
+  MsgBox.
+- `SettingsUi.AttachTransfer(exportFn, importFn)`: settingsui passes only the chosen
+  path to the injected closures; store-dirty marking is the closure's job (asserted
+  with stubs); all previously green t_settings_ui assertions stay green.
+- Gate: `run_one_test.ps1 t_settings_ui` → `ALL_PASS`.
+
+### Lane D — Product wiring (clipboard.ahk only; last)
+
+Done when:
+- `clipboard.ahk` wires `SettingsUi.AttachTransfer`/`AttachFilePicker` to closures
+  that call `Transfer.Export`/`Transfer.Import` on the live handle and mark the
+  store dirty after import; guard: refuse inline when no store is open. No other
+  clipboard.ahk change.
+- Full suite `powershell -NoProfile -File tests\run_tests.ps1` →
+  `SUITE_VERDICT=ALL_PASS` (counts pasted); `t_store_picker.ahk` still NOT run
+  without owner go.
+- Changed source/tests committed locally (no push; `docs/*` and
+  `tests/run_tests.ps1` untouched).
+
+Done when (slice 27 overall): all four lane checklists pass; suite `ALL_PASS`;
+no test touched the real clipboard, vault, running app, or real `history.db`; owner
+restarts the app and live-verifies: (1) dark vertical bar visible, no flicker while
+scrolling, (2) no mangled/half-glyph rows after scrolling down, (3) both preview
+panes in the same monospace family and size, (4) Del deletes permanently with the
+status message, (5) export → import round trip via a scratch file, then restart
+shows the imported items.
+
+---
+
+## 28. Slice 15 — Settings wiring, search depth, big text, startup, row gap (2026-12-22)
+
+Spec: `docs/SPEC.md` §15.
+
+| Lane | Task | Files | Depends |
+|---|---|---|---|
+| A | Database search depth: prefix = SubStr(text,1,searchPrefixChars); ConfigureSearchPrefix; FTS triggers index prefix and are dropped+recreated in CreateSchema; SyncSearchPrefixes replaces EnsureSchema rebuild; LikeScan on prefix; _SimilarRanked folds prefix | modules/database.ahk, modules/cards.ahk | - |
+| B | Capture/product/store wiring: big text to file via Product.IntakeText optional bigTextKb+saveTextFn (non-vault only, duplicate deletes the new file, failed write falls back to DB), Cards.ItemText + Cards.Full selects path, Recall uses ItemText; ignore_apps parser+check before storing; duplicate guard statics + helpers in ProcessJob | modules/capture.ahk, modules/product.ahk, modules/store_wiring.ahk, modules/recall.ahk | - |
+| C | New Startup class (registry Run value, CommandLine, IsEnabled, Apply) | modules/startup.ahk (NEW) | - |
+| D | Picker: ConfigurePageSize/ConfigurePreviewLines/ConfigureRowGap/ConfigureHideFromCapture, row gap ImageList rebuild, preview uses Picker.previewLines, thumbs Letterbox cellH | modules/picker.ahk, modules/thumbs.ahk | A |
+| E | Settings: remove row_lines, add row_gap, renames, range checks, new Info texts, hover full-row rects + _hoverKey/_hoverShows, tooltip screen coords | modules/settings.ahk, modules/settingsui.ahk | - |
+| F | Export inlines text files (ATTACH part as xfer_dst, drop triggers, UPDATE text_content + path='', DETACH); Import runs SyncSearchPrefixes | modules/transfer.ahk | A |
+| G | clipboard.ahk: include startup.ahk, ApplySettingsToRuntime diff-apply at startup before DB open and from ClearSettingsFlag | clipboard.ahk | A,B,C,D,E |
+| T | Tests: update t_settings_ui/t_settings; add t_wire_picker/t_wire_search/t_wire_capture/t_wire_startup | tests\*.ahk | A-G |
+
+Done when (slice 15 gates): `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` + new tests individually via `tools\run_one_test.ps1 <name>`; Reviewer audit; commit product files only (`docs/*` and `tests/run_tests.ps1` untouched).
+
+## 29. Slice 16 — images in every tab, no in-row thumbnails, hover panel + negative row gap conformance (2026-12-23)
+
+Spec: `docs/SPEC.md` §16 (supersession ledger §16.0). Hover wrapped panel and
+`row_gap` `-30..40` / 52 base / 22 floor are **already shipped**; their lanes below
+are verification + test alignment only. Same constraints as §27/§28: synthetic data,
+disposable DBs, no `Gui.Show` in tests, no real clipboard / vault / running app.
+
+Lanes A (cards) and B (picker) are file-disjoint and run in parallel; every test
+file task runs after its module lane is green (dependency only, not file overlap).
+
+### Lane A — image rows in All / vague / similar (`modules/cards.ahk`)
+
+Done when:
+- `Cards._Where` with kind `"all"`/`""` returns image rows: on a mixed disposable DB
+  (text + code + image rows), paging over "all" returns the image ids, and the
+  `kind != 'image'` predicate is gone from the source.
+- `PageVague`/`SearchCountVague` and `PageSimilar`/`SearchCountSimilar` candidate
+  sets include image rows (vague allowlist no longer drops images); each count
+  equals its page sibling's row count on the same DB.
+- Per-kind tabs unchanged (Images = image only; text tabs hold no images) and
+  meaning search still excludes images — asserted by one existing case each.
+- Gates: `run_one_test.ps1 t_cards` / `t_picker_vague` / `t_picker_similar` /
+  `t_search_vague` / `t_search_similar` → `ALL_PASS` after the rule-reversal edits
+  (`t_cards.ahk` :148,150,176; `t_picker_similar.ahk` :123; `t_picker_vague.ahk`
+  :100; `t_search_similar.ahk` :135; `t_search_vague.ahk` :85,107,125).
+
+### Lane B — remove in-row mini previews, empty row-height ImageList, All count = total (`modules/picker.ahk`)
+
+Done when:
+- Source scan: `picker.ahk` contains no `Thumb.`/`ThumbCache`/placeholder/slot
+  call; the attached ImageList is created empty — width 1, zero images, cell
+  height `Max(22, 52 + row_gap)` — and every `lv.Add` row is icon-less.
+- `Picker._SetTabTitles` computes the All count as the plain total (no image
+  subtraction); with 4 text + 2 image rows the All tab reads `6`.
+- Big preview pane unchanged: image row selected → fitted picture fills the pane;
+  corrupt blob → `"[Image preview unavailable: …]"`; no loader → text preview; pane
+  cache bound and `Picker.Close` GDI release still hold.
+- Gates: `run_one_test.ps1 t_picker_images` / `t_picker_bars` / `t_wire_picker` /
+  `t_picker_ui` → `ALL_PASS` after the reversal edits
+  (`t_picker_images.ahk` thumbnail/slot/cache block rewritten to icon-less + pane
+  assertions; `t_picker_bars.ahk` :260,265 placeholder assertions updated;
+  `t_wire_picker.ahk` :181-222 row-gap block asserts the empty list — height 22 at
+  gap −30, 52 at 0, 62 at +10; `t_picker_ui.ahk` :141-143 allCount = plain total).
+
+### Lane S — settings verification (already shipped: hover panel, negative row gap)
+
+Done when:
+- `t_settings.ahk` asserts `row_gap` range `-30..40` (−31 and 41 refused with the
+  problem-line pattern, default 0 preserved); no `0–40`-era assertion remains.
+- `t_settings_ui.ahk` asserts the hover box seam against the wrapped panel (hit-test
+  `_HoverTextFor`, one panel at a time, inert after close) and no single-line
+  ToolTip expectation remains in the file.
+- `t_thumbs.ahk` untouched and green (generic class stays, unused by the picker).
+
+### Slice 16 done when
+
+- `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS` (counts pasted); `t_thumbs.ahk`
+  untouched; no test touched the real clipboard, the vault, or the running app.
+- Owner live-verifies after restart: images listed in the All tab (and other tabs'
+  paths), no mini preview boxes in any row, no empty rectangle in rows, hover info
+  wraps in a panel beside the settings row, negative row gap visibly tightens rows.
+- Product commit touches only `modules/cards.ahk`, `modules/picker.ahk` and the
+  named test files (`docs/*` and `tests/run_tests.ps1` untouched by the commit).
+
+Test files updated for the reversed rules (full list): `t_cards.ahk`,
+`t_picker_vague.ahk`, `t_picker_similar.ahk`, `t_search_vague.ahk`,
+`t_search_similar.ahk`, `t_picker_ui.ahk`, `t_picker_images.ahk`,
+`t_picker_bars.ahk`, `t_wire_picker.ahk`, `t_settings.ahk`, `t_settings_ui.ahk`.
+Unchanged: `t_thumbs.ahk`.
+

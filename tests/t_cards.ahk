@@ -145,9 +145,9 @@ Check("counts image", c.byKind["image"], 2)
 
 ; ------------------------------------------------------------------------ page
 page := Cards.Page("", "all", 0, 100)
-Check("page returns non-image rows", page.Length, 5)
+Check("page returns kind, images included", page.Length, 7)
 Check("page newest first", page[1]["id"], r8.id)
-Check("page count equals total minus images", page.Length, c.total - c.byKind["image"])
+Check("page count equals total", page.Length, c.total)
 
 Check("kind tab filters rows", Cards.Page("", "text", 0, 100).Length, 3)
 
@@ -163,7 +163,7 @@ Check("unpin restores time order", page[1]["id"], r8.id)
 ; Paging: two rows per page, no row repeats and no row is skipped.
 seen := Map()
 ok := true
-Loop 3 {
+Loop 4 {
     p := Cards.Page("", "all", (A_Index - 1) * 2, 2)
     if (p.Length > 2 || p.Length = 0)
         ok := false
@@ -173,7 +173,7 @@ Loop 3 {
         seen[row["id"]] := true
     }
 }
-CheckTrue("paging covers every non-image row exactly once", ok && seen.Count = 5)
+CheckTrue("paging covers every row exactly once", ok && seen.Count = 7)
 
 ; ---------------------------------------------------------------------- search
 Check("search any word order", Cards.Page("three two one", "all", 0, 100).Length, 1)

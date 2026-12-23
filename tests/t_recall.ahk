@@ -131,6 +131,7 @@ Check("a gone card refusal names itself", r.reason, "item_gone")
 Check("no refusal reached the writer", sent.Length, 0)
 Check("no refusal counted as placed", Recall.placed, 0)
 
+
 ; --------------------------------------------------------------- place a picture
 ; The loader and writer are stubs: no sidecar, no clipboard. What is proven is the
 ; decision order and that bytes (not a path) reach the writer.
@@ -232,6 +233,43 @@ pinBefore := Cards.Full(linkId)
 Recall.MarkUsed(linkId)
 pinAfter := Cards.Full(linkId)
 Check("a pinned card stays pinned when used", pinAfter["pinned"], pinBefore["pinned"])
+
+
+; ------------------------------------------------------ rich writer result routing
+; A code/diagram card goes to the rich writer when one is armed. PlaceBoth never
+; throws: it RETURNS {placed, reason}. A rich write that reports failure must be
+; refused, not counted as placed (otherwise the caller pastes stale clipboard).
+codeId := Cards.Add("A---B`r`n|   |`r`n+---+", "code", "notepad.exe", "Diagram").id
+codeSent := []
+richSent := []
+FakePlain(s) {
+    global codeSent
+    codeSent.Push(s)
+}
+FakeRichOk(s) {
+    global richSent
+    richSent.Push(s)
+    return {placed: true, reason: ""}
+}
+FakeRichFail(s) {
+    return {placed: false, reason: "open_clipboard_failed"}
+}
+Recall.Arm(FakePlain, FakeRichOk)
+beforePlaced := Recall.placed
+rc := Recall.Place(Recall.Payload(codeId))
+CheckTrue("a code card is placed through the rich writer", rc.placed)
+Check("the rich writer got the code text", richSent.Length, 1)
+Check("the plain writer was not used for a code card", codeSent.Length, 0)
+Check("a successful rich place counts once", Recall.placed, beforePlaced + 1)
+
+Recall.Arm(FakePlain, FakeRichFail)
+beforePlaced := Recall.placed
+rcf := Recall.Place(Recall.Payload(codeId))
+CheckTrue("a failed rich write is refused", !rcf.placed)
+Check("the failed rich reason is passed through", rcf.reason, "open_clipboard_failed")
+Check("a failed rich write does not count as placed", Recall.placed, beforePlaced)
+Check("a failed rich write does not fall through to the plain writer", codeSent.Length, 0)
+Recall.Arm(FakeWriter)
 
 FileAppend(Format("PASS_COUNT={}`nFAIL_COUNT={}`n", g_pass, g_fail), g_out, "UTF-8")
 if (g_fail = 0)
