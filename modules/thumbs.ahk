@@ -1,8 +1,8 @@
 #Requires AutoHotkey v2.0
 #Include %A_LineFile%\..\..\stage0_lib\imageput.ahk
 
-; Thumbnails for the images tab: letterboxed 40x40 (or any cell) HBITMAPs,
-; plus the two caches the list view and the preview pane use.
+; Image helpers: letterboxed 40x40 (or any cell) HBITMAPs (no longer drawn in
+; list rows - kept as a tested utility), plus the bounded preview-pane cache.
 ; Synthetic/headless: this module creates no windows and reads no clipboard.
 
 class Thumb {

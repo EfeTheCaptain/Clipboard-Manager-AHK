@@ -187,7 +187,7 @@ class Cards {
     }
 
     ; Vague (OR) recall: any word suffices, ranked by how many words matched.
-    ; Text-like kinds only; images excluded by design.
+    ; Every kind is eligible when kind is "" or "all" (images included).
     static SearchCountVague(needle, kind := "", sinceUs := 0) {
         where := Cards._WhereVague(needle, kind, sinceUs)
         rows := SQLiteTest.Query("SELECT COUNT(*) AS c FROM items " . where.sql, where.params*)
@@ -287,14 +287,12 @@ class Cards {
         if (kind != "" && kind != "all") {
             clauses.Push("kind = ?")
             params.Push(kind)
-        } else {
-            clauses.Push("kind IN ('text','link','code','table','web','list')")
         }
         if (sinceUs > 0) {
             clauses.Push("timestamp >= ?")
             params.Push(sinceUs)
         }
-        sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title, copy_count, pinned, image_path, image_w, image_h, text_content FROM items WHERE " . Cards._Join(clauses, " AND ") . " ORDER BY pinned DESC, timestamp DESC, id DESC LIMIT 2000"
+        sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title, copy_count, pinned, image_path, image_w, image_h, text_content FROM items WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1") . " ORDER BY pinned DESC, timestamp DESC, id DESC LIMIT 2000"
         return SQLiteTest.Query(sql, params*)
     }
 
@@ -480,18 +478,14 @@ class Cards {
         return {sql: sql, params: params}
     }
 
-    ; Shared kind + timestamp filters. $vague selects the text-like allowlist
-    ; when kind is "" or "all"; exact mode (vague false) keeps every kind.
-    ; Vague allowlist includes list because a list is pure text (3+ lines under
-    ; ~80 chars); images remain the only excluded kind when kind is "" or "all".
+    ; Shared kind + timestamp filters. A specific kind keeps to its own tab;
+    ; kind "" or "all" adds no kind clause at all, so every kind - images
+    ; included - appears in the All tab in exact and vague mode. $vague is
+    ; still accepted for callers but no longer narrows the kind.
     static _Filters(clauses, params, kind, sinceUs, vague) {
         if (kind != "" && kind != "all") {
             clauses.Push("kind = ?")
             params.Push(kind)
-        } else if (vague) {
-            clauses.Push("kind IN ('text','link','code','table','web','list')")
-        } else if (kind == "all") {
-            clauses.Push("kind != 'image'")
         }
         if (sinceUs > 0) {
             clauses.Push("timestamp >= ?")
@@ -504,10 +498,9 @@ class Cards {
     ; Stand-in embedding layer-3 recall: this is keyword OR-search, NOT semantic
     ; embedding. It is an approximation/ranking, not true semantic recall. Exact
     ; mode (_Where) is unchanged. OR semantics: any single typed word suffices
-    ; instead of every word. Text-like kinds only (text, link, code, table, web, list);
-    ; list is pure text (3+ lines under ~80 chars), so it is included.
-    ; Images are the only excluded kind when kind is "" or "all", since an
-    ; image has no text to match.
+    ; instead of every word. Every kind is eligible when kind is "" or "all"
+    ; (images included, matched through their note text and source app/title);
+    ; a specific kind (a tab other than All) still restricts to that kind.
     static _WhereVague(needle, kind, sinceUs := 0) {
         params := []
         clauses := []

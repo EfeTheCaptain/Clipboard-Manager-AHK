@@ -35,15 +35,11 @@ class Picker {
     static theme := 0
     static imageLoader := 0
     static picCtl := 0
-    static picFrame := 0
-    static thumbIL := 0
+    static rowIL := 0
     static tabLabels := []
     static tabIdx := 1
-    static thumbCache := 0
     static previewCache := 0
     static cachedPreviewId := 0
-    static thumbSlot := 2
-    static slotOwner := 0
     static search := 0
     static searchHint := 0
     static clearBtn := 0
@@ -57,8 +53,8 @@ class Picker {
     static previewFontSize := 14
     ; Rows of preview text kept from the item's own text (ConfigurePreviewLines).
     static previewLines := 30
-    ; Extra pixels between thumbnail rows, added to the image list cell height
-    ; and to each letterboxed bitmap (ConfigureRowGap).
+    ; Extra pixels between rows, added to the row-height image list cell height
+    ; (ConfigureRowGap). Negative values tighten rows down to the 22 px floor.
     static rowGap := 0
     ; SetWindowDisplayAffinity: keep the window out of screen capture when true.
     static hideFromCapture := false
@@ -209,8 +205,8 @@ class Picker {
         return true
     }
 
-    ; The product attaches a loader so image rows can show a thumbnail and a
-    ; preview; tests leave it 0 and get the placeholder icon plus fallback text.
+    ; The product attaches a loader so the preview pane can show the selected
+    ; image; tests leave it 0 and get the text fallback only.
     static AttachImageLoader(fn) {
         Picker.imageLoader := fn
     }
@@ -228,20 +224,17 @@ class Picker {
         if Picker.gui
             Picker._ResetSearchState()
         if Picker.gui {
-            if (Picker.thumbIL) {
-                DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.thumbIL)
-                Picker.thumbIL := 0
+            if (Picker.rowIL) {
+                DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.rowIL)
+                Picker.rowIL := 0
             }
-            if (Picker.thumbCache)
-                Picker.thumbCache.Clear()
             if (Picker.previewCache)
                 Picker.previewCache.Clear()
-            Picker.thumbCache := 0
+
             Picker.previewCache := 0
-            Picker.slotOwner := 0
+
             Picker.tabLabels := []
             Picker.picCtl := 0
-            Picker.picFrame := 0
             Picker.preview := 0
             Picker.previewProse := 0
             Picker.previewMono := 0
@@ -249,7 +242,6 @@ class Picker {
             Picker.previewIsMono := false
             
             Picker.cachedPreviewId := 0
-            Picker.thumbSlot := 2
             Picker.tabIdx := 1
             Picker.gui.Destroy()
             Picker.gui := 0
@@ -257,47 +249,29 @@ class Picker {
         }
     }
 
-    ; Builds the shared thumbnail ImageList: a cell of 52 x (52 + rowGap) so a
-    ; row gap needs no extra control, slot 1 filled with the theme-colored
-    ; placeholder, then the slot bookkeeping reset. Separate from _Build because
-    ; a row-gap change has to rebuild the list without rebuilding the window.
-    static _CreateThumbList() {
-        cy := 52 + Picker.rowGap
-        Picker.thumbIL := DllCall("comctl32\ImageList_Create", "Int", 52, "Int", cy, "UInt", 0x20, "Int", 65, "Int", 65, "Ptr")
-        hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
-        hdcMem := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
-        phBmp := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", 52, "Int", cy, "Ptr")
-        oldBmp := DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", phBmp, "Ptr")
-        br := DllCall("gdi32\CreateSolidBrush", "UInt", 0x323232, "Ptr")
-        rc := Buffer(16, 0)
-        NumPut("Int", 0, rc, 0)
-        NumPut("Int", 0, rc, 4)
-        NumPut("Int", 52, rc, 8)
-        NumPut("Int", cy, rc, 12)
-        DllCall("user32\FillRect", "Ptr", hdcMem, "Ptr", rc.Ptr, "Ptr", br)
-        DllCall("gdi32\SelectObject", "Ptr", hdcMem, "Ptr", oldBmp, "Ptr")
-        DllCall("gdi32\DeleteObject", "Ptr", br)
-        DllCall("gdi32\DeleteDC", "Ptr", hdcMem)
-        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
-        DllCall("comctl32\ImageList_Add", "Ptr", Picker.thumbIL, "Ptr", phBmp, "Ptr", 0)
-        DllCall("gdi32\DeleteObject", "Ptr", phBmp)
-        Picker.slotOwner := Map()
-        if (Picker.thumbCache)
-            Picker.thumbCache.Clear()
-        Picker.thumbSlot := 2
+    ; Builds the empty ImageList that gives the ListView its row height:
+    ; a cell 1 px wide and Max(22, 52 + rowGap) tall (22 is comctl32's own
+    ; minimum cell height). Nothing is ever drawn in it: list rows carry
+    ; text only and the picture lives in the preview pane. The list must
+    ; exist at every Row Gap value because the list control takes its row
+    ; height from the attached small image list.
+    static _CreateRowList() {
+        cy := Max(22, 52 + Picker.rowGap)
+        Picker.rowIL := DllCall("comctl32\ImageList_Create", "Int", 1, "Int", cy, "UInt", 0x20, "Int", 1, "Int", 1, "Ptr")
     }
 
-    ; Swaps in a new image list for the live control (row-gap change) and
-    ; re-renders, so every thumbnail is letterboxed at the new cell height.
-    static _RebuildThumbList() {
+    ; Swaps in a fresh row-height image list sized for $px and re-renders.
+    ; A negative $px tightens rows below the 52 px base height, which the
+    ; list control honours as long as the cell height stays at least 22 px.
+    static _RebuildRowList(px) {
         if (!Picker.gui || !IsObject(Picker.lv))
             return
-        if Picker.thumbIL {
-            DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.thumbIL)
-            Picker.thumbIL := 0
+        if Picker.rowIL {
+            DllCall("comctl32\ImageList_Destroy", "Ptr", Picker.rowIL)
+            Picker.rowIL := 0
         }
-        Picker._CreateThumbList()
-        Picker.lv.SetImageList(Picker.thumbIL, 1)
+        Picker._CreateRowList()
+        Picker.lv.SetImageList(Picker.rowIL, 1)
         if DllCall("user32.dll\IsWindowVisible", "Ptr", Picker.gui.Hwnd)
             Picker._Refresh(true)
     }
@@ -361,13 +335,14 @@ class Picker {
         ; reparented into a page: the tabs act as a selector strip, and the same
         ; list stays visible whichever tab is selected. This is also what keeps
         ; memory flat, because switching tabs never builds a second control.
-        ; Image thumbnails: one ImageList shared by every row, cell 52 wide by
-        ; 52 + rowGap tall. Slot 1 is a theme-colored placeholder; slots 2..65
-        ; hold up to 64 thumbnails, and slotOwner tracks which card owns a slot
-        ; so a replaced slot forgets it. _CreateThumbList also resets that state.
-        Picker._CreateThumbList()
+        ; Row height: an empty ImageList whose cell is 1 px wide and
+        ; Max(22, 52 + rowGap) tall, attached at every Row Gap value because
+        ; the list control sizes its rows from the attached small image list.
+        ; It holds no pictures and no placeholder icon (SPEC 16): rows are
+        ; text only, the picture is shown in the preview pane.
+        Picker._CreateRowList()
         Picker.lv := g.Add("ListView", "x10 y80 w660 h420 -Multi -Hdr Background323232 cD8D8D8", ["Item", "Age"])
-        Picker.lv.SetImageList(Picker.thumbIL, 1)
+        Picker.lv.SetImageList(Picker.rowIL, 1)
         ; Column budget reserves visible vertical scrollbar (SM_CXVSCROLL)
         ; and ListView borders (2 x SM_CXEDGE) so horizontal bar never
         ; needed; _OnSize refits same formula on resize.
@@ -386,7 +361,6 @@ class Picker {
         Picker.lv.OnEvent("ItemFocus", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("Click", ObjBindMethod(Picker, "_OnFocus"))
         Picker.lv.OnEvent("DoubleClick", ObjBindMethod(Picker, "_OnPick"))
-        Picker.thumbCache := ThumbCache()
         Picker.previewCache := ThumbPreviewCache()
 
         ; An Edit control in AHK v2 is always multiline; there is no
@@ -540,13 +514,12 @@ class Picker {
     ; Extra pixels between rows; rebuilds the image list at the new cell height.
     static ConfigureRowGap(px) {
         px := Integer(px)
-        if (px < 0)
-            px := 0
+        if (px < -30)
+            px := -30
         if (px > 40)
             px := 40
         Picker.rowGap := px
-        if IsObject(Picker.gui) && IsObject(Picker.lv)
-            Picker._RebuildThumbList()
+        Picker._RebuildRowList(px)
     }
 
     ; WDA_EXCLUDEFROMCAPTURE (0x11) when true, WDA_NONE (0) otherwise.
@@ -865,44 +838,9 @@ class Picker {
                 : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
         now := SQLiteTest._WallClockUs()
         for _, row in page {
-            iconOpt := ""
-            if (row.Has("kind") && row["kind"] = "image") {
-                iconOpt := ""
-                if Picker.imageLoader {
-                    slot := 1
-                    try {
-                        c := Picker.thumbCache.Get(row["id"])
-                        if (c)
-                            slot := c.slot
-                        else if (row.Has("image_path")) {
-                            lp := Picker.imageLoader.Call(row["image_path"])
-                            if (IsObject(lp) && lp.ok) {
-                                lb := Thumb.Letterbox(lp.png, lp.len, 52, 0x323232, 52 + Picker.rowGap)
-                                if (lb.ok) {
-                                    slot := Picker.thumbSlot
-                                    if (Picker.slotOwner.Has(slot)) {
-                                        oldId := Picker.slotOwner[slot]
-                                        if (oldId != row["id"])
-                                            Picker.thumbCache.Forget(oldId)
-                                    }
-                                    Picker.slotOwner[slot] := row["id"]
-                                    DllCall("comctl32\ImageList_Replace", "Ptr", Picker.thumbIL, "Int", slot - 1, "Ptr", lb.hbm, "Ptr", 0)
-                                    DllCall("gdi32\DeleteObject", "Ptr", lb.hbm)
-                                    Picker.thumbCache.Put(row["id"], slot, 0)
-                                    Picker.thumbSlot += 1
-                                    if (Picker.thumbSlot > 65)
-                                        Picker.thumbSlot := 2
-                                }
-                            }
-                        }
-                    } catch as e {
-                        slot := 1
-                    }
-                    if (slot > 1)
-                        iconOpt := "Icon" slot
-                }
-            }
-            Picker.lv.Add(iconOpt, Fmt.Title(row, now), Fmt.Ago(row["timestamp"], now))
+            ; Rows are text only: no in-row thumbnail, no placeholder icon.
+            ; The picture is decoded and shown in the pane on select.
+            Picker.lv.Add("", Fmt.Title(row, now), Fmt.Ago(row["timestamp"], now))
             Picker.rows.Push(row["id"])
         }
         Picker.loaded += page.Length
@@ -944,9 +882,9 @@ class Picker {
     static _SetTabTitles(counts) {
         if !Picker.tabLabels.Length
             return
-        ; The All tab excludes images (cards._Where allowlist), so its
-        ; count is the total minus the image count.
-        allCount := counts.total - (counts.byKind.Has("image") ? counts.byKind["image"] : 0)
+        ; Every kind appears in the All tab, images included, so its
+        ; count is the plain total.
+        allCount := counts.total
         Loop Picker.tabs.Length {
             k := Picker.tabKinds[A_Index]
             n := (k = "all") ? allCount : (counts.byKind.Has(k) ? counts.byKind[k] : 0)
@@ -1169,16 +1107,12 @@ class Picker {
             Picker.previewCache.Put(id, hbm)
         }
         if (!Picker.picCtl) {
-            Picker.picFrame := Picker.gui.Add("Text",
-                "x" pane.x " y" pane.y " w" pane.w " h" pane.h " Hidden Background465A7E", "")
             Picker.picCtl := Picker.gui.Add("Picture",
-                "x" (pane.x + 4) " y" (pane.y + 4) " w" (pane.w - 8) " h" (pane.h - 8) " Hidden Background323232", "")
+                "x" pane.x " y" pane.y " w" pane.w " h" pane.h " Hidden Background323232", "")
         }
         Picker.previewProse.Visible := false
         Picker.previewMono.Visible := false
-        Picker.picFrame.Move(pane.x, pane.y, pane.w, pane.h)
-        Picker.picFrame.Visible := true
-        Picker.picCtl.Move((pane.x + 4), (pane.y + 4), (pane.w - 8), (pane.h - 8))
+        Picker.picCtl.Move(pane.x, pane.y, pane.w, pane.h)
         Picker.picCtl.Value := "HBITMAP:*" hbm
         Picker.picCtl.Visible := true
         Picker.cachedPreviewId := id
@@ -1188,7 +1122,6 @@ class Picker {
     static _HidePicture() {
         if (Picker.picCtl) {
             Picker.picCtl.Visible := false
-            Picker.picFrame.Visible := false
         }
         if Picker.previewIsMono {
             Picker.previewProse.Visible := false
@@ -1669,10 +1602,8 @@ class Picker {
         Picker.lv.Move(10, bodyTop, listW, bodyH)
         Picker.previewProse.Move(10 + listW + 10, bodyTop, prevW, bodyH)
         Picker.previewMono.Move(10 + listW + 10, bodyTop, prevW, bodyH)
-        if (Picker.picFrame)
-            Picker.picFrame.Move(10 + listW + 10, bodyTop, prevW, bodyH)
         if (Picker.picCtl)
-            Picker.picCtl.Move(10 + listW + 10 + 4, bodyTop + 4, prevW - 8, bodyH - 8)
+            Picker.picCtl.Move(10 + listW + 10, bodyTop, prevW, bodyH)
         Picker.status.Move(10, ch - 30, cw - 20, 26)
         ; Columns refit list client width (§12.3.5, §14.1.3): budget
         ; reserves visible vertical scrollbar (SM_CXVSCROLL) and

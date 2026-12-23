@@ -64,6 +64,9 @@ class SettingsUi {
     static _hoverKey := ""
     static _hoverShows := 0
     static _hoverCb := 0
+    ; The wrapped hover panel (a borderless always-on-top Gui), or 0 when none
+    ; has been built yet. Created on the first hover, hidden on the way out.
+    static _hoverBox := 0
     static _filePickFn := 0
     static _exportFn := 0
     static _importFn := 0
@@ -118,7 +121,7 @@ class SettingsUi {
             case "image_note_mb": return "Image copies bigger than this many megabytes are stored as a note instead of a full image. Key: image_note_mb. Applies at the next capture."
             case "duplicate_guard_seconds": return "Copies of exactly the same text repeated within this many seconds are ignored instead of being counted again (0 turns this off). Key: duplicate_guard_seconds. Applies at the next capture."
             case "first_rows": return "How many rows the list loads before it needs to page. Key: first_rows. Applies at the next list refresh."
-            case "row_gap": return "Extra vertical space, in pixels, added between list rows (0" . Chr(0x2013) . "40). Key: row_gap. Applies at the next open."
+            case "row_gap": return "Space between list rows in pixels (-30" . Chr(0x2013) . "40). 0 gives a row the 52 px base height; a positive value adds space above and below it, a negative value tightens the row. Key: row_gap. Applies at the next list refresh."
             case "preview_lines": return "How many lines the preview pane prepares for long items before it shows '... +N more lines'. Key: preview_lines. Applies to the next selected item."
             case "ignore_apps": return "Program names whose copies are never captured. Separate several names with commas (spaces, semicolons or | also work); .exe is optional. Key: ignore_apps. Applies at the next capture."
             case "start_with_windows": return "Run the tool automatically when you sign in. Key: start_with_windows. Applies at the next sign-in."
@@ -300,9 +303,12 @@ class SettingsUi {
         return (k = "") ? "" : SettingsUi.Info(k)
     }
 
-    ; Decision seam for the hover info box: show the tooltip only when the
-    ; hovered key changed (or was cleared), so repeated moves inside one row
-    ; keep the existing tooltip. Returns true when it was (re)shown.
+    ; Width in pixels of the wrapped hover box; the text wraps inside it, so a
+    ; long info sentence becomes a short block instead of one endless line.
+    static _HoverW := 420
+    ; Decision seam for the hover info box: build/place the wrapped panel only
+    ; when the hovered key changed (or was cleared), so repeated moves inside one
+    ; row keep the existing panel. Returns true when it was (re)shown.
     static _ShowHover(k, sx, sy) {
         if (k = "") {
             SettingsUi._ClearHoverTip()
@@ -311,10 +317,81 @@ class SettingsUi {
         if (k = SettingsUi._hoverKey && SettingsUi._tooltipShown)
             return false
         SettingsUi._hoverKey := k
-        ToolTip(SettingsUi.Info(k), sx + 14, sy + 20)
+        SettingsUi._ShowHoverBox(k, sx, sy)
         SettingsUi._hoverShows += 1
         SettingsUi._tooltipShown := true
         return true
+    }
+    ; Places the wrapped info panel beside the hovered row: right of the pointer
+    ; when there is room, left of it when the right edge would leave the screen,
+    ; clamped to the monitor work area. A plain Text control in a tool-window
+    ; Gui is used because a ToolTip cannot wrap.
+    static _ShowHoverBox(k, sx, sy) {
+        box := SettingsUi._hoverBox
+        if !IsObject(box) {
+            box := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000", "")
+            box.BackColor := "2E2E2E"
+            box.SetFont("s10", "Segoe UI")
+            box.MarginX := 10
+            box.MarginY := 8
+            txt := box.AddText("w" . (SettingsUi._HoverW - 20) . " cD8D8D8", "")
+            txt.SetFont("s10", "Segoe UI")
+            box._txt := txt
+            SettingsUi._hoverBox := box
+        }
+        box._txt.Value := SettingsUi.Info(k)
+        ; Measure the wrapped text, then size the window and place it.
+        txtW := SettingsUi._txtWrappedH(box._txt, SettingsUi._HoverW - 20)
+        h := txtW + 16
+        h := Min(h, 520)
+        DllCall("user32.dll\GetCursorPos", "Ptr", (pt := Buffer(8, 0)))
+        mx := NumGet(pt, 0, "Int")
+        my := NumGet(pt, 4, "Int")
+        mon := DllCall("user32.dll\MonitorFromPoint", "Int64", (my << 32) | (mx & 0xFFFFFFFF)
+            , "UInt", 2, "Ptr")
+        mi := Buffer(40, 0)
+        NumPut("UInt", 40, mi, 0)
+        left := 0, top := 0, right := 0, bottom := 0
+        if DllCall("user32.dll\GetMonitorInfo", "Ptr", mon, "Ptr", mi) {
+            left := NumGet(mi, 4, "Int"), top := NumGet(mi, 8, "Int")
+            right := NumGet(mi, 12, "Int"), bottom := NumGet(mi, 16, "Int")
+        }
+        w := SettingsUi._HoverW
+        bx := sx + 18
+        if (right && bx + w > right - 4)
+            bx := sx - w - 18
+        if (right && bx < left + 4)
+            bx := left + 4
+        by := sy - 8
+        if (bottom && by + h > bottom - 4)
+            by := bottom - h - 4
+        if (top && by < top + 4)
+            by := top + 4
+        if !DllCall("user32.dll\IsWindowVisible", "Ptr", box.Hwnd)
+            box.Show("NoActivate x" . bx . " y" . by . " w" . w . " h" . h)
+        else {
+            box.Move(bx, by, w, h)
+            box.Show("NoActivate")
+        }
+    }
+    ; Height in pixels of the wrapped text at the given width, measured with a
+    ; memory DC and the control's own font, plus one line of slack.
+    static _txtWrappedH(txtCtl, innerW) {
+        hwnd := txtCtl.Hwnd
+        hdc := DllCall("user32.dll\GetDC", "Ptr", hwnd, "Ptr")
+        hf := DllCall("user32.dll\SendMessageW", "Ptr", hwnd, "Int", 0x31, "Ptr", 0, "Ptr")
+        old := hf ? DllCall("gdi32.dll\SelectObject", "Ptr", hdc, "Ptr", hf, "Ptr") : 0
+        rc := Buffer(16, 0)
+        NumPut("Int", 0, rc, 0)
+        NumPut("Int", 0, rc, 4)
+        NumPut("Int", innerW, rc, 8)
+        NumPut("Int", 4000, rc, 12)
+        hh := DllCall("user32.dll\DrawTextW", "Ptr", hdc, "Ptr", StrPtr(txtCtl.Value)
+            , "Int", -1, "Ptr", rc.Ptr, "UInt", 0x0010 | 0x0400, "Int")
+        if (old)
+            DllCall("gdi32.dll\SelectObject", "Ptr", hdc, "Ptr", old, "Ptr")
+        DllCall("user32.dll\ReleaseDC", "Ptr", hwnd, "Ptr", hdc)
+        return NumGet(rc, 12, "Int")
     }
 
     ; WM_MOUSEMOVE (process-global in AHK v2, so filter inside): only when the
@@ -347,10 +424,9 @@ class SettingsUi {
     ; the settings window, or moves to another window of this process.
     static _ClearHoverTip() {
         SettingsUi._hoverKey := ""
-        if SettingsUi._tooltipShown {
-            ToolTip()
-            SettingsUi._tooltipShown := false
-        }
+        if IsObject(SettingsUi._hoverBox)
+            SettingsUi._hoverBox.Hide()
+        SettingsUi._tooltipShown := false
     }
 
     static _UnregisterHover() {
@@ -360,6 +436,9 @@ class SettingsUi {
         SettingsUi._hoverRegistered := 0
         SettingsUi._tooltipShown := false
         SettingsUi._hoverKey := ""
+        try if IsObject(SettingsUi._hoverBox)
+            SettingsUi._hoverBox.Destroy()
+        SettingsUi._hoverBox := 0
     }
 
     ; --- reading controls ----------------------------------------------------

@@ -65,14 +65,15 @@ class Settings {
 
     ; Closed ranges for the slice-15 numeric keys. A value outside its range is
     ; refused and replaced by the default, like the percentage and font checks
-    ; below. first_rows 1..2000, preview_lines 5..500 and row_gap 0..40 are the
+    ; below. first_rows 1..2000, preview_lines 5..500 and row_gap -30..40
+    ; (0 = a row at its 52 px base height) are the
     ; spec's own clamps (SPEC 15.2, 15.3, 15.4); the ceilings on the other
     ; three are sanity caps only (0 = off for big_text_kb and the guard;
     ; search_prefix_kb has a 1 KB floor from SPEC 15.5).
     static ranges := Map(
         "first_rows", [1, 2000],
         "preview_lines", [5, 500],
-        "row_gap", [0, 40],
+        "row_gap", [-30, 40],
         "big_text_kb", [0, 102400],
         "search_prefix_kb", [1, 1024],
         "duplicate_guard_seconds", [0, 3600]
