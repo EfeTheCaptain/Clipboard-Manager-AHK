@@ -173,32 +173,13 @@ class Cards {
         return rows[1]["c"]
     }
 
-    ; One page of rows, newest first, pinned first. $needle may be empty.
+    ; One page of rows: exact-word matches first, then pinned, newest first.
+    ; $needle may be empty.
     ; Returns an array of maps with the fields the window draws.
     static Page(needle, kind, offset, limit, sinceUs := 0) {
         where := Cards._Where(needle, kind, sinceUs)
         sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title,"
-            . " copy_count, pinned, image_path, image_w, image_h"
-            . " FROM items " . where.sql
-            . " ORDER BY pinned DESC, timestamp DESC, id DESC LIMIT ? OFFSET ?"
-        params := where.params.Clone()
-        params.Push(limit, offset)
-        return SQLiteTest.Query(sql, params*)
-    }
-
-    ; Vague (OR) recall: any word suffices, ranked by how many words matched.
-    ; Every kind is eligible when kind is "" or "all" (images included).
-    static SearchCountVague(needle, kind := "", sinceUs := 0) {
-        where := Cards._WhereVague(needle, kind, sinceUs)
-        rows := SQLiteTest.Query("SELECT COUNT(*) AS c FROM items " . where.sql, where.params*)
-        return rows[1]["c"]
-    }
-
-    static PageVague(needle, kind, offset, limit, sinceUs := 0) {
-        where := Cards._WhereVague(needle, kind, sinceUs)
-        scoreExpr := where.scoreSql
-        sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title,"
-            . " copy_count, pinned, image_path, image_w, image_h, " . scoreExpr . " AS match_score"
+            . " copy_count, pinned, image_path, image_w, image_h, " . where.scoreSql . " AS match_score"
             . " FROM items " . where.sql
             . " ORDER BY match_score DESC, pinned DESC, timestamp DESC, id DESC LIMIT ? OFFSET ?"
         params := where.scoreParams.Clone()
@@ -260,17 +241,16 @@ class Cards {
     ; Builds the WHERE clause shared by Page and SearchCount so a count can never
     ; disagree with the rows it describes.
     ;
-    ; Search rule (docs/SPEC_v1.txt section 5): every typed word must appear, in
-    ; any order, capital letters ignored, and the source app / window title are
-    ; part of the item so an image is findable by where it came from.
-    ;   - Words are matched through the FTS index, which needs a sanitised
-    ;     phrase list; punctuation that is not FTS syntax is neutralised there.
-    ;   - The same words are also matched against source_app/source_title as
-    ;     whole tokens (instr over space-padded lowercased text), so an item
-    ;     with no text is still found by its origin.
-    ; Whole-word metadata helpers (SPEC 17, 2026-12-27): source_app / source_title
-    ; matched per whole token, never substring. One separator set shared
-    ; by SQL normaliser and query-side normaliser below.
+    ; Search rule (docs/SPEC.md section 18): every typed word must match a word
+    ; in the item, whole or as a prefix (a final plural "s" is dropped first),
+    ; in any order; case is ignored and the source app / window title are part
+    ; of the item so an image is findable by where it came from.
+    ;   - Text is matched through the FTS index ("word" for a whole token,
+    ;     "base"* for a prefix).
+    ;   - The same words are matched against source_app/source_title as whole
+    ;     tokens or token prefixes (instr over space-padded lowercased text).
+    ;   - scoreSql counts the typed words that match exactly (whole token), so
+    ;     Page can put exact rows before partial rows.
     static _MetaSepCodes() {
         return [9, 45, 95, 46, 44, 58, 59, 33, 63, 42, 40, 41, 91, 93, 123, 125, 34, 39, 47, 92, 64, 35, 38, 43, 61, 124, 60, 62, 126]
     }
@@ -288,38 +268,62 @@ class Cards {
         return Trim(StrLower(s))
     }
 
+    ; Plural stem (SPEC 18 A18-2): drop one final "s" when the word is 4+ chars
+    ; and does not end ss/us/is.
+    static _Stem(nw) {
+        if (StrLen(nw) >= 4 && SubStr(nw, -1) = "s" && SubStr(nw, -2) != "ss"
+            && SubStr(nw, -2) != "us" && SubStr(nw, -2) != "is")
+            return SubStr(nw, 1, -1)
+        return nw
+    }
+
     static _Where(needle, kind, sinceUs := 0) {
         params := []
         clauses := []
+        scoreParams := []
+        scoreTerms := []
         n := Trim(RegExReplace(needle, "\s+", " "))
+        scoreSql := "0"
         if (n != "") {
-            words := StrSplit(n, " ")
-            parts := []
+            ; Dedupe on the normalised word (SPEC 18.2): "burn" and "burn*"
+            ; are the same typed word once punctuation is stripped.
             metaExpr := Cards._MetaExprSql()
-            for w in words {
-                fts := SQLiteTest.SanitizeFTS5(w)
+            seenW := Map()
+            for w in StrSplit(n, " ") {
                 nw := Cards._MetaWord(w)
+                if seenW.Has(nw)
+                    continue
+                seenW[nw] := true
                 if (nw = "") {
-                    parts.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?))")
-                    params.Push(fts)
+                    clauses.Push("0")
+                    scoreTerms.Push("0")
                     continue
                 }
-                parts.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)"
-                    . " OR instr(" . metaExpr . ", ?) > 0)")
-                params.Push(fts, " " . nw . " ")
+                base := Cards._Stem(nw)
+                cond := "(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)"
+                    . " OR instr(" . metaExpr . ", ?) > 0)"
+                scoreTerms.Push("CASE WHEN " . cond . " THEN 1 ELSE 0 END")
+                if (StrLen(base) >= 2) {
+                    clauses.Push(cond)
+                    params.Push(Chr(34) . base . Chr(34) . "*", " " . base)
+                    scoreParams.Push(Chr(34) . nw . Chr(34), " " . nw . " ")
+                } else {
+                    clauses.Push(cond)
+                    params.Push(Chr(34) . nw . Chr(34), " " . nw . " ")
+                    scoreParams.Push(Chr(34) . nw . Chr(34), " " . nw . " ")
+                }
             }
-            clauses.Push("(" . Cards._Join(parts, " AND ") . ")")
+            scoreSql := "(" . Cards._Join(scoreTerms, " + ") . ")"
         }
-        Cards._Filters(clauses, params, kind, sinceUs, false)
+        Cards._Filters(clauses, params, kind, sinceUs)
         sql := "WHERE (" . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1") . ")"
-        return {sql: sql, params: params}
+        return {sql: sql, params: params, scoreSql: scoreSql, scoreParams: scoreParams}
     }
 
     ; Shared kind + timestamp filters. A specific kind keeps to its own tab;
     ; kind "" or "all" adds no kind clause at all, so every kind - images
-    ; included - appears in the All tab in exact and vague mode. $vague is
-    ; still accepted for callers but no longer narrows the kind.
-    static _Filters(clauses, params, kind, sinceUs, vague) {
+    ; included - appears in the All tab.
+    static _Filters(clauses, params, kind, sinceUs) {
         if (kind != "" && kind != "all") {
             clauses.Push("kind = ?")
             params.Push(kind)
@@ -328,59 +332,6 @@ class Cards {
             clauses.Push("timestamp >= ?")
             params.Push(sinceUs)
         }
-    }
-
-    ; Vague (OR) recall WHERE builder.
-    ;
-    ; Stand-in embedding layer-3 recall: this is keyword OR-search, NOT semantic
-    ; embedding. It is an approximation/ranking, not true semantic recall. Exact
-    ; mode (_Where) is unchanged. OR semantics: any single typed word suffices
-    ; instead of every word. Every kind is eligible when kind is "" or "all"
-    ; (images included, matched through their note text and source app/title);
-    ; a specific kind (a tab other than All) still restricts to that kind.
-    static _WhereVague(needle, kind, sinceUs := 0) {
-        params := []
-        clauses := []
-        scoreParams := []
-        n := Trim(RegExReplace(needle, "\s+", " "))
-        scoreSql := "0"
-        if (n != "") {
-            words := []
-            seenW := Map()
-            for w in StrSplit(n, " ") {
-                if (Trim(w) = "")
-                    continue
-                key := StrLower(Trim(w))
-                if (seenW.Has(key))
-                    continue
-                seenW[key] := true
-                words.Push(Trim(w))
-            }
-            groups := []
-            scoreTerms := []
-            metaExpr := Cards._MetaExprSql()
-            for w in words {
-                fts := SQLiteTest.SanitizeFTS5(w)
-                nw := Cards._MetaWord(w)
-                if (nw = "") {
-                    groups.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?))")
-                    scoreTerms.Push("CASE WHEN (id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)) THEN 1 ELSE 0 END")
-                    params.Push(fts)
-                    scoreParams.Push(fts)
-                    continue
-                }
-                meta := "instr(" . metaExpr . ", ?) > 0"
-                groups.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR " . meta . ")")
-                scoreTerms.Push("CASE WHEN (id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR " . meta . ") THEN 1 ELSE 0 END")
-                params.Push(fts, " " . nw . " ")
-                scoreParams.Push(fts, " " . nw . " ")
-            }
-            clauses.Push("(" . Cards._Join(groups, " OR ") . ")")
-            scoreSql := "(" . Cards._Join(scoreTerms, " + ") . ")"
-        }
-        Cards._Filters(clauses, params, kind, sinceUs, true)
-        sql := "WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1")
-        return {sql: sql, params: params, scoreSql: scoreSql, scoreParams: scoreParams}
     }
 
     static _Join(arr, sep) {

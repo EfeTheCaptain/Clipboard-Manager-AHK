@@ -33,7 +33,7 @@ class Product {
 
     ; Reads the arming file. Returns {armed: Map<string,bool>, raw: string,
     ; problems: [string]}. Unknown words are reported, never silently ignored,
-    ; because a typo like "paset" would otherwise look like "not armed" and the
+    ; because a mistake like "paset" would otherwise look like "not armed" and the
     ; owner would be left guessing.
     static ReadArming(path) {
         armed := Map()

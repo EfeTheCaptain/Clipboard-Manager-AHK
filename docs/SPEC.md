@@ -1788,3 +1788,138 @@ Stemming or fuzzy matching of any kind; meaning search changes; kind/time filter
 capture, storage, paste paths; FTS prefix length; the window suite (`t_store_picker`)
 is not run without owner go.
 
+## 18. Partial and plural word search; one search mode (2026-12-27, owner)
+
+Source: owner, verbatim: "time plurals doesn't work. "heretic" no results but "heretics"
+multiple... just one example probably partial words superseded others won't show in results.
+For "heretics" he, her, here, heret, hereti, heretic, heretics; should show results. I don't
+want randomized though. Such search involving letters i,t,r should NOT just show heretics
+result. "Any-word search" toggle do in app? Why do we options?" Owner chose (question tool):
+one search, partial words, no checkbox.
+
+Supersedes: §17.0 A17-3 (no stemming); §17.1 rules 1, 3, 4 (checkbox, Any-word, substring
+ban for words); §17.2 "Any-word path" and "Test files" bullets; §17.3 step 1 (`burn` now also
+matches "burning") and steps 3-4; the "Any-word search" mentions in §1 item 2, the theme
+paragraph and the "Preserved exactly" paragraph. Where §18 and those disagree, §18 wins.
+
+### 18.0 Assumptions (reject in one pass if wrong)
+
+- **[assumed A18-1] Minimum partial length 2.** A typed word of 1 character matches whole
+  tokens only ("h" matches a token "h", never "heretic"). A typed word of 2+ characters
+  also matches any token that starts with it ("he" matches "heretic").
+- **[assumed A18-2] Plural stem = drop one final "s".** Applied to the normalised typed word
+  `nw` when: last char is "s", length(nw) >= 4, and nw does not end "ss", "us" or "is".
+  Result is `base`. "heretics" -> "heretic"; unchanged: "bus", "this", "glass", "status",
+  "analysis", "is".
+- **[assumed A18-3] Partial = prefix only.** A token matches a typed word when the token
+  starts with `base` (or equals `nw`). Never substring, never mid-token, never subsequence,
+  never fuzzy/trigram. "urn" does not match "Turnip"; "itr" does not match "heretics".
+- **[assumed A18-4] Multi-token words.** Punctuation inside one typed word splits it into
+  tokens that must be adjacent (as today, A17-5). Separate typed words are AND-ed, any order,
+  not adjacent (§17.1 rule 2 kept).
+- **[assumed A18-5] Punctuation-only typed word** (e.g. "-", "()", ":") matches nothing
+  (t_cards 211 kept).
+- **[assumed A18-6] Metadata** (`source_app`, `source_title`) uses the same rule: exact token
+  or token prefix, same length and plural rules. ASCII-only case folding (A17-2).
+- **[decided] One search.** Any-word mode, its checkbox, `Picker.vague` and the OR API
+  (`SearchCountVague`, `PageVague`, `_WhereVague`) are deleted. No replacement mode.
+- **[assumed A18-7] Ties:** newest first, then id, as today. Pinned sorts after the exact
+  count (18.2), so a pinned partial row is below an unpinned exact row.
+- **[assumed A18-8] No schema change.** FTS5 prefix queries (`"base"*`) work on the existing
+  `items_fts` table without a prefix index. `search_prefix_kb` truncation unchanged.
+- Out of scope: highlighting, stemming beyond the one-"s" rule, synonyms, typo tolerance,
+  relevance scoring beyond exact count, FTS schema or tokenizer change, window suite run.
+
+### 18.1 Matching rule (per typed word w)
+
+1. Normalise: `nw` = lowercase(w) with every §17.2 separator replaced by a space, runs of
+   spaces collapsed, trimmed. If nw = "": the word matches nothing.
+2. `base` = plural stem per A18-2, else nw. `partial` allowed iff length(base) >= 2.
+3. Per item, with `P` = the padded metadata string of §17.2 (`' ' || normalised || ' '`):
+   - `exact(w)`  = FTS MATCH `"nw"` on text_content  OR  `instr(P, ' ' || nw || ' ') > 0`
+   - `prefix(w)` = if partial: FTS MATCH `"base"*` on text_content  OR  `instr(P, ' ' || base) > 0`;
+     else prefix(w) = exact(w).
+4. An item matches iff `prefix(w)` is true for EVERY distinct typed word. `exact(w)` is used
+   for ranking only. exact(w) implies prefix(w) (nw starts with base).
+5. Checks: "heret" -> prefix of heretic/heretics; "heretics" -> exact heretics, prefix
+   (stem) heretic; "itr" and "i t r" -> no token starts with "itr"/"i"+"t"+"r" as one word,
+   so nothing; "urn" -> "-urn" yes (exact token), "Turnip" no.
+6. FTS note: `"base"*` with a multi-token base prefixes only its last token; adjacency of the
+   earlier tokens is kept (same as today's phrase handling).
+
+### 18.2 Ordering (deterministic, no scoring beyond exact count)
+
+- `score(item)` = number of distinct typed words w with exact(w) true. Empty query: score 0 for all.
+- Page: `ORDER BY score DESC, pinned DESC, timestamp DESC, id DESC`.
+- Consequence: whole-word rows come before partial rows of the same query; newest first
+  inside each group. Pinned matters only inside a score group.
+- Simulation (seeded H1 "heretic" at t=1, H2 "heretics" at t=2, pinned=0 both):
+  - "heret": both partial, score 0 -> [H2, H1].
+  - "heretic": H1 exact (1), H2 partial (0) -> [H1, H2]. Newest-first alone would give
+    [H2, H1]; the exact rule wins, as the owner asked.
+  - "heretics": H2 exact -> [H2, H1].
+  - Pin H1, query "heretics": -> [H2, H1] (exact beats pin). Query "heret": -> [H1, H2].
+  - "itr", "i t r", "hitr", "h": [] . No contradiction found in the logic.
+
+### 18.3 Deleted and kept API
+
+- Delete `Cards.SearchCountVague`, `Cards.PageVague`, `Cards._WhereVague` (cards.ahk
+  ~189-209 and ~333-384; read exact bounds first). Drop the `vague` parameter of `_Filters`.
+- Keep `Cards.Page`, `Cards.SearchCount` signatures unchanged. `Cards._Where(needle, kind,
+  sinceUs)` keeps its signature; its return becomes
+  `{sql, params, scoreSql, scoreParams}` (score used by ORDER BY only).
+- Keep `SQLiteTest.SanitizeFTS5` and `FTSSearch` unchanged (other callers). The cards
+  builder no longer calls `SanitizeFTS5`; it builds `"nw"` / `"base"*` from normalised text
+  (no `"` can survive normalisation, since `"` is a separator).
+- Verified callers: picker.ahk:815-830 only (production). Test callers listed in 18.5.
+
+### 18.4 Picker
+
+- Remove: `Picker.vagueCtl` (static ~47), `Picker.vague` (~74), checkbox creation and
+  its `OnEvent` (~325-331), `_OnVagueChanged` (~722-727), the vague branches in
+  `_RefreshInner` (~814-817, ~828-830): one `SearchCount` and one `Page` call remain.
+- The gear button takes the checkbox slot (x600, y12, w34, h26). The search Edit and the
+  time combo keep their widths; `_OnResize` (~1571-1581) drops `vagueW`.
+- After the change, `modules/` contains no `vague`, `Vague`, `Similar`, `similar`,
+  `Any-word`, `typo` (case-insensitive grep = 0, comments included).
+
+### 18.5 Test impact
+
+- `t_cards.ahk` 204-211: unchanged, must pass.
+- `t_cards.ahk` 222, 223: expected 3 -> 4 (seeded "burning" now matches "burn"; intended).
+  224, 225, 226, 227, 228, 229, 231, 232: unchanged expectations; coder confirms by run.
+- `t_cards.ahk`: new block 18.6 inserted after line 239, before the time-narrowing block.
+- `t_search_vague.ahk`: DELETE (tests the removed OR API). Its exact-mode lines are covered
+  by t_cards and 18.6.
+- `t_picker_vague.ahk`: DELETE (tests the removed checkbox).
+- `t_picker_similar.ahk`: REWRITE, keep filename (runner line 26). Assert: no `vagueCtl`,
+  no `vague`, no `similar`; `Cards.HasProp("SearchCountVague")` false; picker total for
+  "heret" equals `Cards.SearchCount("heret")`.
+- `t_first_run.ahk` 97-110: drop the checkbox toggles; keep the default count at :100.
+- `t_picker_ui.ahk` 529-551: drop `vagueCtl` steps; the M-SR1 dismissal check runs on the
+  search text only.
+- `t_picker_images.ahk` 202: drop `vagueCtl.Value := 0`.
+- `tests\run_tests.ps1` line 26: remove `t_search_vague.ahk` and `t_picker_vague.ahk`.
+  Runner edit needs orchestrator approval (A10).
+- `t_store_picker.ahk` 101-105 (and 120): "quarterly" 1, "ComputeTotal" code 1, "marker" web 1,
+  "quarterly" code 0, "zzyzxq" 0. Under the new rule these still pass unless the seeded
+  fixture holds a token starting with "quarterly", "marker" or "ComputeTotal" that the
+  count did not expect. [assumed] Pass; the coder reads the full fixture (lines 60-80) before
+  the window run. The window suite runs only with owner go.
+
+### 18.6 New test block (t_cards.ahk, after line 239)
+
+Seed H1 "heretic" (text, first), H2 "heretics" (text, second). Assertions (expected):
+- SearchCount: "heret" 2; "heretic" 2; "heretics" 2; "he" 2; "her" 2; "here" 2; "hereti" 2.
+- SearchCount: "heretik" 0; "h" 0; "itr" 0; "i t r" 0; "hitr" 0.
+- Page order: "heretic" -> [H1, H2]; "heretics" -> [H2, H1]; "heret" -> [H2, H1].
+- Pin H1: "heretics" -> [H2, H1]; "heret" -> [H1, H2]. Then unpin.
+- For "heret", "heretic", "heretics": SearchCount equals Page length.
+- Delete H1 and H2 at the end of the block.
+
+### 18.7 Out-of-scope confirmations
+
+No stemming beyond the one-"s" rule; no highlighting; no change to kind/time filters,
+capture, storage, paste or meaning search. The window suite (`t_store_picker`) is not run
+without owner go.
+

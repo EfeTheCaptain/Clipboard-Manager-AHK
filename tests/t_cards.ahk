@@ -219,8 +219,8 @@ b4 := Cards.Add("b u r n", "text").id
 b5 := Cards.Add("only -urn here", "text").id
 b6 := Cards.Add("burning wood", "text").id
 b7 := Cards.Add("no match at all", "turnip.exe", "Turnip").id
-Check("whole word burn finds hyphenated -burn", Cards.SearchCount("burn", "all"), 3)
-Check("whole word burn excludes spaced letters", Cards.Page("burn", "all", 0, 100).Length, 3)
+Check("burn prefix finds -burn and burning", Cards.SearchCount("burn", "all"), 4)
+Check("burn prefix excludes spaced letters", Cards.Page("burn", "all", 0, 100).Length, 4)
 Check("whole word urn does not match Turnip app", Cards.SearchCount("urn", "all"), 1)
 Check("whole word turnip matches app Turnip", Cards.SearchCount("turnip", "all"), 1)
 CheckTrue("burn* token query finds star row", Cards.Page("burn*", "all", 0, 100).Length >= 1)
@@ -230,6 +230,8 @@ Check("whole word burning matches only burning", Cards.SearchCount("burning", "a
 b8 := Cards.Add("burn notes", "text", "tool.exe", "Report Tool").id
 Check("word in text and other word in title matches", Cards.SearchCount("burn report", "all"), 1)
 Check("title-only word matches metadata", Cards.SearchCount("report tool", "all"), 1)
+Check("plural title word matches stem", Cards.SearchCount("tools", "all"), 1)
+Check("title prefix word matches", Cards.SearchCount("tool", "all"), 1)
 for bid in [b1, b2, b3, b4, b5, b6, b7, b8]
 Cards.Delete(bid)
 
@@ -237,6 +239,38 @@ Cards.Delete(bid)
 for q in ["alpha", "beta", "mspaint", "zzzznotpresent", ""] {
     Check("count matches page for [" q "]", Cards.SearchCount(q, "all"), Cards.Page(q, "all", 0, 1000).Length)
 }
+; -------------------------------------------- partial and plural words (SPEC 18)
+H1 := Cards.Add("heretic", "text")
+H2 := Cards.Add("heretics", "text")
+Check("heret prefix finds both", Cards.SearchCount("heret", "all"), 2)
+Check("heretic prefix finds both", Cards.SearchCount("heretic", "all"), 2)
+Check("heretics stem finds both", Cards.SearchCount("heretics", "all"), 2)
+Check("he prefix finds both", Cards.SearchCount("he", "all"), 2)
+Check("her prefix finds both", Cards.SearchCount("her", "all"), 2)
+Check("here prefix finds both", Cards.SearchCount("here", "all"), 2)
+Check("hereti prefix finds both", Cards.SearchCount("hereti", "all"), 2)
+Check("heretik finds nothing", Cards.SearchCount("heretik", "all"), 0)
+Check("single letter finds nothing", Cards.SearchCount("h", "all"), 0)
+Check("scattered itr finds nothing", Cards.SearchCount("itr", "all"), 0)
+Check("scattered i t r finds nothing", Cards.SearchCount("i t r", "all"), 0)
+Check("hitr finds nothing", Cards.SearchCount("hitr", "all"), 0)
+Check("punctuation-only query does not throw", Cards.SearchCount("^^", "all"), 0)
+hp := Cards.Page("heretic", "all", 0, 100)
+Check("exact heretic ranks exact row first", hp.Length ? hp[1]["id"] : 0, H1.id)
+Check("heretic page has both", hp.Length, 2)
+hp := Cards.Page("heretics", "all", 0, 100)
+Check("exact heretics ranks plural row first", hp.Length ? hp[1]["id"] : 0, H2.id)
+hp := Cards.Page("heret", "all", 0, 100)
+Check("prefix-only newest first", hp.Length ? hp[1]["id"] : 0, H2.id)
+Check("heret count equals page length", Cards.SearchCount("heret", "all"), hp.Length)
+Cards.TogglePin(H1.id)
+hp := Cards.Page("heretics", "all", 0, 100)
+Check("pinned partial still below exact", hp.Length ? hp[1]["id"] : 0, H2.id)
+hp := Cards.Page("heret", "all", 0, 100)
+Check("pin moves row up within score group", hp.Length ? hp[1]["id"] : 0, H1.id)
+Cards.TogglePin(H1.id)
+Cards.Delete(H1.id)
+Cards.Delete(H2.id)
 
 ; ---------------------------------------------------------- time narrowing
 nowUs := SQLiteTest._WallClockUs()

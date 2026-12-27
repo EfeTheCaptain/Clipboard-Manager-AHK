@@ -2,9 +2,9 @@
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_picker_similar.ahk
-; Headless wiring test picker search contract slice 17: default
-; search whole-word AND, Any-word search checkbox gives OR semantics,
-; and old trigram/typo mode (Picker.similar) gone.
+; Headless wiring test picker search contract slice 18: one
+; search only, typed word matched whole or prefix; old
+; Any-word checkbox and trigram mode gone.
 ; Drives hidden Picker._Build() GUI disposable database; never
 ; calls Picker.Open or gui.Show. Creates tests\t_picker_similar.db.
 ;
@@ -70,88 +70,84 @@ rF := Product.IntakeText("burning wood", "notepad.exe", "F title")
 rG := Product.IntakeText("no match at all", "turnip.exe", "Turnip")
 rH := Product.IntakeText("report only", "notepad.exe", "H title")
 rI := Cards.AddImage("img-fp-ps-1", 10, 10, 100, "C:\synthetic\ps.png", "mspaint.exe", "Paint")
-rT := Product.IntakeText("kitap" Chr(0x131) "lar masada duruyor", "notepad.exe", "T title")
+H1 := Product.IntakeText("heretic", "notepad.exe", "H1 title")
+H2 := Product.IntakeText("heretics", "notepad.exe", "H2 title")
 
 ; ------------------------------------------------------------------ build it
 Picker._Build()
-Check("checkbox label", Picker.vagueCtl.Text, "Any-word search")
-Check("default vague state", Picker.vague, false)
-Check("default checkbox value", Picker.vagueCtl.Value, 0)
+Check("no vagueCtl property", Picker.HasProp("vagueCtl"), false)
+Check("no vague property", Picker.HasProp("vague"), false)
+Check("no similar property", Picker.HasProp("similar"), false)
+Check("Cards.SearchCountVague is gone", Cards.HasProp("SearchCountVague"), false)
+Check("Cards.PageVague is gone", Cards.HasProp("PageVague"), false)
 Check("picker kind starts all", Picker.kind, "all")
-Check("Picker.similar gone", Picker.HasProp("similar"), false)
-Check("Cards.SearchCountSimilar is gone", Cards.HasProp("SearchCountSimilar"), false)
-Check("Cards.PageSimilar is gone", Cards.HasProp("PageSimilar"), false)
 
 ; --------------------------------------------------------------- default burn search
 Picker.search.Value := "burn"
 Picker._Refresh(true)
-Check("burn total", Picker.total, 3)
+Check("burn total", Picker.total, 4)
 CheckTrue("burn rows contain A", _Contains(Picker.rows, rA.id))
 CheckTrue("burn rows contain B", _Contains(Picker.rows, rB.id))
 CheckTrue("burn rows contain C", _Contains(Picker.rows, rC.id))
+CheckTrue("burn rows contain F (burning prefix)", _Contains(Picker.rows, rF.id))
 CheckTrue("burn rows exclude D (b u r n)", !_Contains(Picker.rows, rD.id))
 CheckTrue("burn rows exclude E (-urn)", !_Contains(Picker.rows, rE.id))
-CheckTrue("burn rows exclude F (burning)", !_Contains(Picker.rows, rF.id))
 CheckTrue("burn rows exclude G (Turnip)", !_Contains(Picker.rows, rG.id))
 Check("burn total matches direct count", Picker.total, Cards.SearchCount("burn", Picker.kind, Picker.sinceUs))
 
-; --------------------------------------------------------------- whole-word multi-word
+; --------------------------------------------------------------- exact-first ordering
+Picker.search.Value := "heretic"
+Picker._Refresh(true)
+Check("heretic total", Picker.total, 2)
+Check("heretic exact row first", Picker.rows.Length ? Picker.rows[1] : 0, H1.id)
+Picker.search.Value := "heretics"
+Picker._Refresh(true)
+Check("heretics total", Picker.total, 2)
+Check("heretics exact plural first", Picker.rows.Length ? Picker.rows[1] : 0, H2.id)
+Picker.search.Value := "heret"
+Picker._Refresh(true)
+Check("heret prefix total", Picker.total, 2)
+Check("heret newest partial first", Picker.rows.Length ? Picker.rows[1] : 0, H2.id)
+Check("heret count equals picker total", Picker.total, Cards.SearchCount("heret", Picker.kind, Picker.sinceUs))
+
+; --------------------------------------------------------------- scattered letters never match
+Picker.search.Value := "itr"
+Picker._Refresh(true)
+Check("scattered itr finds nothing", Picker.total, 0)
+
+; --------------------------------------------------------------- multi-word default requires every word
 Picker.search.Value := "burn report"
 Picker._Refresh(true)
-Check("burn report default total", Picker.total, 1)
-CheckTrue("burn report default has C (both words)", _Contains(Picker.rows, rC.id))
-CheckTrue("burn report default excludes H (report only)", !_Contains(Picker.rows, rH.id))
-CheckTrue("burn report default excludes A (burn only)", !_Contains(Picker.rows, rA.id))
-CheckTrue("burn report default excludes B (burn only)", !_Contains(Picker.rows, rB.id))
+Check("burn report total", Picker.total, 1)
+CheckTrue("burn report has C (both words)", _Contains(Picker.rows, rC.id))
+CheckTrue("burn report excludes H (report only)", !_Contains(Picker.rows, rH.id))
+CheckTrue("burn report excludes A (burn only)", !_Contains(Picker.rows, rA.id))
 
-; --------------------------------------------------------------- any-word on
-Picker.vagueCtl.Value := 1
-Picker._OnVagueChanged()
-Picker._Refresh(true)
-CheckTrue("any-word burn report includes all burn rows", _Contains(Picker.rows, rA.id) && _Contains(Picker.rows, rB.id) && _Contains(Picker.rows, rC.id))
-CheckTrue("any-word burn report includes H (report only)", _Contains(Picker.rows, rH.id))
-CheckTrue("any-word burn report still excludes D/E/F/G", !_Contains(Picker.rows, rD.id) && !_Contains(Picker.rows, rE.id) && !_Contains(Picker.rows, rF.id) && !_Contains(Picker.rows, rG.id))
-Check("any-word total matches direct count", Picker.total, Cards.SearchCountVague("burn report", Picker.kind, Picker.sinceUs))
-CheckTrue("any-word ranking puts two-word row first", Picker.rows.Length ? Picker.rows[1] = rC.id : false)
-
-; --------------------------------------------------------------- back default
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
-Picker._Refresh(true)
-Check("unchecking vague restores whole-word default", Picker.vague, false)
-Check("whole-word default total burn report", Picker.total, Cards.SearchCount("burn report", Picker.kind, Picker.sinceUs))
-
-; --------------------------------------------------------------- punctuation token
+; --------------------------------------------------------------- punctuation around token ignored
 Picker.search.Value := "burn*"
 Picker._Refresh(true)
-Check("punctuation around token ignored", Picker.total, 3)
-CheckTrue("trailing-star token matches whole-word burn rows", _Contains(Picker.rows, rA.id) && _Contains(Picker.rows, rB.id) && _Contains(Picker.rows, rC.id))
+Check("punctuation around token ignored", Picker.total, 4)
 
 ; --------------------------------------------------------------- image metadata
 Picker.kind := "image"
 Picker.search.Value := "mspaint"
 Picker._Refresh(true)
 Check("image metadata total 1", Picker.total, 1)
-CheckTrue("image metadata first row IMG", Picker.rows.Length ? Picker.rows[1] = rI.id : false)
+Check("image metadata first row IMG", Picker.rows.Length ? Picker.rows[1] : 0, rI.id)
 Picker.kind := "all"
 Picker.search.Value := "paint"
 Picker._Refresh(true)
 Check("All tab metadata search finds image title word", Picker.total, 1)
 
-; --------------------------------------------------------------- whole-word metadata
+; --------------------------------------------------------------- metadata whole-word/prefix
 Picker.search.Value := "urn"
 Picker._Refresh(true)
-Check("urn matches only whole-word urn row", Picker.total, 1)
+Check("urn matches only urn row", Picker.total, 1)
 CheckTrue("urn row is E", _Contains(Picker.rows, rE.id))
-CheckTrue("urn excludes G (Turnip is not substring hit)", !_Contains(Picker.rows, rG.id))
+CheckTrue("urn excludes G (Turnip is not prefix hit)", !_Contains(Picker.rows, rG.id))
 Picker.search.Value := "turnip"
 Picker._Refresh(true)
 Check("turnip finds G", Picker.total, 1)
-
-; --------------------------------------------------------------- Turkish whole-word
-Picker.search.Value := "kitap" Chr(0x131) "lar"
-Picker._Refresh(true)
-CheckTrue("Turkish whole-word row contains T", _Contains(Picker.rows, rT.id))
 
 ; --------------------------------------------------------------- empty query
 Picker.search.Value := ""

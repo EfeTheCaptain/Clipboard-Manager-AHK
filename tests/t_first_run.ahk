@@ -7,7 +7,7 @@
 ;
 ;   1. intake  - three invented copies go in through the real intake rule;
 ;   2. find    - the real picker window (built, never shown) finds them by
-;                whole-word and any-word search;
+;                partial and whole-word search;
 ;   3. pick    - the picked payload reaches a STUB writer, which proves the
 ;                callback wiring without ever touching the clipboard;
 ;   4. delete  - removing one item takes its row with it.
@@ -94,21 +94,18 @@ Check("row count still three", Cards.Counts().total, 3)
 ; (2) find: the real picker query path against a hidden window.
 Picker._Build()
 Picker.search.Value := "cedar garden furniture"
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
-Check("default search ranks the note first", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
-Check("default search matches whole-word count", Picker.total, Cards.SearchCount("cedar garden furniture", "all", 0))
-
+Picker._Refresh(true)
+Check("search ranks note first", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
+Check("search matches direct count", Picker.total, Cards.SearchCount("cedar garden furniture", "all", 0))
 Picker.search.Value := "furniture spring cedar"
-Picker.vagueCtl.Value := 1
-Picker._OnVagueChanged()
-CheckTrue("any-word search finds rows", Picker.total >= 1)
-CheckTrue("any-word search finds the note", Picker.total >= 1)
-
+Picker._Refresh(true)
+Check("word order does not matter", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
 Picker.search.Value := "cedar gardn furnitur"
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
-Check("misspelled word finds nothing in whole-word default", Picker.total, 0)
+Picker._Refresh(true)
+Check("misspelled word finds nothing", Picker.total, 0)
+Picker.search.Value := "cedar"
+Picker._Refresh(true)
+Check("prefix word finds note", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
 
 ; (3) pick: the payload must reach the writer the product supplies. This stub
 ; stands in for the clipboard; the real clipboard is never touched.

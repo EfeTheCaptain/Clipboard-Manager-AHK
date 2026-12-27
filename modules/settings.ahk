@@ -13,7 +13,7 @@
 ; Rules this file follows:
 ;   - A missing key is the default, not an error. A broken or unreadable INI is
 ;     not fatal either: defaults are used and the problem is reported, because a
-;     clipboard tool that refuses to start over a typo in settings.ini is worse
+;     clipboard tool that refuses to start over a mistake in settings.ini is worse
 ;     than one that starts with defaults.
 ;   - A value that cannot be parsed is reported and replaced by the default, so a
 ;     bad value never reaches the rest of the program as a wrong type.

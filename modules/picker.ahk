@@ -44,7 +44,6 @@ class Picker {
     static searchHint := 0
     static clearBtn := 0
     static timeCtl := 0
-    static vagueCtl := 0
     static preview := 0
     static previewProse := 0
     static previewMono := 0
@@ -71,7 +70,6 @@ class Picker {
     static rows := []          ; id per ListView row, 1-based
     static kind := "all"
     static sinceUs := 0
-    static vague := false
     static loaded := 0         ; rows currently in the control
     static total := 0          ; rows matching the current filter
     static searchTimer := 0
@@ -322,13 +320,9 @@ class Picker {
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
-        ; Unchecked (default) = every typed word must appear whole word;
-        ; checked = any-word search (any word suffices, best matches first).
-        ; Session-only state.
-        Picker.vagueCtl := g.Add("Checkbox", "x600 y12 w160 h26 cD8D8D8", "Any-word search")
-        Picker.gearBtn := g.Add("Button", "x766 y12 w34 h26 Background323232 cD8D8D8", Chr(0x2699))
+        ; One search: every typed word must match whole or prefix (SPEC 18).
+        Picker.gearBtn := g.Add("Button", "x600 y12 w34 h26 Background323232 cD8D8D8", Chr(0x2699))
         Picker.gearBtn.OnEvent("Click", ObjBindMethod(Picker, "_OnGearClick"))
-        Picker.vagueCtl.OnEvent("Click", ObjBindMethod(Picker, "_OnVagueChanged"))
 
         ; The list and the preview belong to the window, not to a tab page.
         ; They are created BEFORE the tab control so that no later control is
@@ -719,13 +713,6 @@ class Picker {
         return SQLiteTest._WallClockUs() - consumed * 1000000
     }
 
-    ; Any-word search is session-only state; the checkbox value is 1 when
-    ; checked and 0 when unchecked, so compare explicitly.
-    static _OnVagueChanged(*) {
-        Picker.vague := (Picker.vagueCtl.Value = 1)
-        Picker._Refresh(true)
-    }
-
     static _OnSearchChanged(*) {
         ; Keep the empty-box hint in sync at once, not only after the timer.
         Picker._UpdateSearchHint()
@@ -811,10 +798,7 @@ class Picker {
     static _RefreshInner(reset) {
         needle := Picker.search.Value
         if (reset) {
-            ; Unchecked checkbox = whole-word AND default; checked = any-word OR.
-            Picker.total := Picker.vague
-                ? Cards.SearchCountVague(needle, Picker.kind, Picker.sinceUs)
-                : Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
+            Picker.total := Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
             Picker.lv.Delete()
             Picker.rows := []
             Picker.loaded := 0
@@ -825,9 +809,7 @@ class Picker {
             Picker._UpdateChrome()
             return
         }
-        page := Picker.vague
-            ? Cards.PageVague(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
-            : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+        page := Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
         now := SQLiteTest._WallClockUs()
         for _, row in page {
             ; Rows are text only: no in-row thumbnail, no placeholder icon.
@@ -1228,7 +1210,7 @@ class Picker {
         ; A control of this window reports a different handle from the window
         ; itself, so ask which top-level window the focused control belongs to
         ; before treating it as "somewhere else". This is what keeps typing in the
-        ; search box and clicking the list or the checkboxes from closing the window.
+        ; search box and clicking the list from closing the window.
         ft := DllCall("user32.dll\GetAncestor", "Ptr", fg, "UInt", 2, "Ptr")
         if (ft = own || ft = 0)
             return
@@ -1467,7 +1449,7 @@ class Picker {
     ; Puts the search box back the way the owner left it: query gone, placeholder
     ; hint showing, X hidden. Called on every way the window goes away (hide,
     ; dismissal, lock, pick, close) and again at open, so no session inherits a
-    ; stale query. Tab, time filter and the vague toggle are NOT touched:
+    ; stale query. Tab and time filter NOT touched:
     ; the owner asked only for the search text to clear. Safe before any controls
     ; exist (guard below) and cheap enough to call twice in one path.
     static _ResetSearchState() {
@@ -1567,18 +1549,17 @@ class Picker {
             return
         Picker.gui.GetClientPos(, , &cw, &ch)
         ; Top row: the search box takes whatever is left after the fixed-width
-        ; combo and checkboxes, so the row still fits at the 760x440 minimum.
-        comboW := 140, vagueW := 160, gearW := 34, gap := 10
-        freeW := cw - 20 - comboW - vagueW - gearW - 3 * gap
+        ; combo and gear button, so the row still fits at the 760x440 minimum.
+        comboW := 140, gearW := 34, gap := 10
+        freeW := cw - 20 - comboW - gearW - 2 * gap
         searchW := freeW > 150 ? freeW : 150
         Picker.search.Move(10, 8, searchW, 30)
         Picker.timeCtl.Move(10 + searchW + gap, 8, comboW, 30)
-        vagueX := 10 + searchW + gap + comboW + gap
-        Picker.vagueCtl.Move(vagueX, 12, vagueW, 26)
-        Picker.gearBtn.Move(vagueX + vagueW + gap, 12, gearW, 26)
+        gearX := 10 + searchW + gap + comboW + gap
+        Picker.gearBtn.Move(gearX, 12, gearW, 26)
         ; The X clear button sits in the Edit's right-edge padding (build-time
         ; x416 = 10 + 430 - 24); follow the Edit so at the 760x440 minimum it
-        ; stays inside the box instead of landing on the Any-word checkbox.
+        ; stays inside box.
         Picker.clearBtn.Move(10 + searchW - 24, 11, 18, 20)
         ; Tab strip: every label gets the width its own title needs, so counts
         ; and narrow widths clip nothing (see _LayoutTabs).

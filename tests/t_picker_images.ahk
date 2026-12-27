@@ -199,8 +199,6 @@ gdiBefore := DllCall("user32\GetGuiResources", "Ptr", DllCall("kernel32\GetCurre
 Picker._Build()
 gdiBuilt := DllCall("user32\GetGuiResources", "Ptr", DllCall("kernel32\GetCurrentProcess", "Ptr"), "UInt", 0)
 Picker.search.Value := ""
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
 Picker.kind := "image"
 Picker._Refresh(true)
 

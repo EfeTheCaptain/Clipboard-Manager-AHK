@@ -23,7 +23,7 @@ class SQLiteTest {
     static searchPrefixChars := 102400
 
     ; Searchable depth in bytes of the stored prefix column. Callers pass KB
-    ; (search_prefix_kb, default 100); the floor is 1 KB so a typo cannot make
+    ; (search_prefix_kb, default 100); the floor is 1 KB so a mistake cannot make
     ; the index useless. Affects writes made after this call, not old rows.
     static ConfigureSearchPrefix(kb) {
         kb := Integer(kb)

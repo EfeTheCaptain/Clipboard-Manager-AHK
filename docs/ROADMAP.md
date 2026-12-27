@@ -2145,3 +2145,53 @@ Done when:
 - Full suite `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS`; app starts unarmed
   (no hotkey armed, no real clipboard read) in the smoke check.
 
+## 31. Slice 18 — partial and plural word search, one search mode (2026-12-27)
+
+Spec: `docs/SPEC.md` §18 (supersedes §17.1 rules 1, 3, 4 and the Any-word parts of §17).
+Assumptions A18-1..8 in §18.0 (reject there first). Matching rule §18.1, ordering §18.2.
+Escalation: not large. One caller of the removed API; no stored-data change.
+
+Lane A — cards (`modules/cards.ahk`), first:
+- A1. Rewrite `_Where(needle, kind, sinceUs)` per SPEC §18.1: per distinct word, WHERE uses
+  `prefix(w)`; score expression uses `exact(w)`; return `{sql, params, scoreSql, scoreParams}`.
+  Add helper `Cards._Stem(nw)` -> base (A18-2). Metadata padded string via `_MetaExprSql`
+  unchanged. Pure string logic, no SQL change beyond the cards builder.
+- A2. `Page`: `ORDER BY match_score DESC, pinned DESC, timestamp DESC, id DESC`; param order
+  scoreParams, then where params, then limit/offset. `SearchCount` unchanged in shape.
+- A3. Delete `SearchCountVague`, `PageVague`, `_WhereVague`; drop `vague` from `_Filters`.
+  Read exact bounds first. Nothing else in cards.ahk changes.
+- Depends: none. Seam: `Page/SearchCount(needle, kind, ...)` signatures unchanged.
+
+Lane B — picker (`modules/picker.ahk`), after A3 (no caller of deleted API):
+- B1. Delete `vagueCtl`, `vague`, checkbox creation + OnEvent, `_OnVagueChanged`, vague
+  branches in `_RefreshInner`. One `SearchCount` + one `Page` call remain.
+- B2. Gear button moves to x600 y12 w34 h26; `_OnResize` drops `vagueW`; search and time
+  keep widths. Grep `modules/` for vague/similar/Any-word/typo = 0.
+- Depends: A3.
+
+Lane C — tests, after their module lane:
+- C1. `tests/t_cards.ahk`: 222, 223 expected 3 -> 4; insert SPEC §18.6 block after line 239;
+  204-211 unchanged.
+- C2. `tests/t_picker_similar.ahk`: rewrite (keep filename) per SPEC §18.5.
+- C3. `tests/t_first_run.ahk` 97-110, `tests/t_picker_ui.ahk` 529-551,
+  `tests/t_picker_images.ahk` 202: remove checkbox steps.
+- C4. Delete `tests/t_search_vague.ahk`, `tests/t_picker_vague.ahk`. Edit `tests\run_tests.ps1`
+  line 26 only after orchestrator approval (A10).
+- Depends: A1-A3 for C1; B1-B2 for C2-C3.
+
+Docs:
+- D1. SPEC §18 written (done by planner). Orchestrator logs CHANGES.md with gate counts.
+
+Done when:
+- t_cards §18.6 seed "heretic" + "heretics": SearchCount "heret", "heretic", "heretics", "he",
+  "her", "here", "hereti" each = 2.
+- SearchCount "heretik", "h", "itr", "i t r", "hitr" each = 0 for the seeded rows.
+- Page order: "heretic" -> [H1, H2]; "heretics" -> [H2, H1]; "heret" -> [H2, H1]; with H1
+  pinned: "heretics" -> [H2, H1] and "heret" -> [H1, H2].
+- t_cards 204-211 pass unchanged; 222 and 223 read 4; 224, 225, 228, 229, 231, 232 pass.
+- `t_picker_similar`, `t_first_run`, `t_picker_ui`, `t_picker_images` each run directly as
+  `AutoHotkey64.exe /ErrorStdOut tests\t_*.ahk`; pass counts pasted. `Picker.HasProp("vagueCtl")`
+  and `Picker.HasProp("vague")` are false.
+- `tests\run_tests.ps1` -> `SUITE_VERDICT=ALL_PASS` after the runner edit; `t_store_picker`
+  101-105 run only with owner go (SPEC §17.4 / §18.5).
+

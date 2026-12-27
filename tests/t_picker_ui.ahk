@@ -522,34 +522,28 @@ SetTimer(Picker._SearchTimer(), 0)
 Picker._ResetSearchState()
 CheckResetPath("M-SR1 LockNow state reset")
 
-; Reset must preserve active tab, time filter, and mode checkbox.
+; Reset must preserve active tab and time filter.
 Picker.SelectTab(4)
 Picker.timeCtl.Value := 3
 Picker._OnFilterChanged()
-Picker.vagueCtl.Value := 1
-Picker._OnVagueChanged()
 filterKind := Picker.kind
 filterSince := Picker.sinceUs
-filterVague := Picker.vagueCtl.Value
 ArmResetQuery()
 Picker._Dismiss(false)
 CheckResetPath("M-SR1 filter-preserving dismissal")
 Check("M-SR1 dismissal preserves kind", Picker.kind, filterKind)
 Check("M-SR1 dismissal preserves sinceUs", Picker.sinceUs, filterSince)
-Check("M-SR1 dismissal preserves vagueCtl", Picker.vagueCtl.Value, filterVague)
 
 ; (c) pick an existing row; the callback must see id, typed query (reset runs
 ; after the callback) and the hidden window, and the reset must not touch rows.
 Picker.prevHwnd := 0
-; The filter block above left the Code tab, a 7-day window and vague mode
-; on; restore the lane defaults (All tab, Any time, vague off) so the pick
-; target is actually listed - otherwise FindRowText returns 0 and every
-; check below passes vacuously against a non-existent row.
+; filter block above left Code tab and 7-day window on; restore lane
+; defaults (All tab, Any time) so pick target actually listed -
+; otherwise FindRowText returns 0 and check below passes on
+; non-existent row.
 Picker.SelectTab(1)
 Picker.timeCtl.Value := 1
 Picker._OnFilterChanged()
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
 pickRow := FindRowText(Picker.lv, "alpha preview first card")
 CheckTrue("M-SR1 pick target row exists", pickRow > 0)
 Picker._SelectRow(pickRow)
