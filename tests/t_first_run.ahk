@@ -7,7 +7,7 @@
 ;
 ;   1. intake  - three invented copies go in through the real intake rule;
 ;   2. find    - the real picker window (built, never shown) finds them by
-;                exact, any-word and typo-tolerant search;
+;                whole-word and any-word search;
 ;   3. pick    - the picked payload reaches a STUB writer, which proves the
 ;                callback wiring without ever touching the clipboard;
 ;   4. delete  - removing one item takes its row with it.
@@ -97,7 +97,7 @@ Picker.search.Value := "cedar garden furniture"
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
 Check("default search ranks the note first", Picker.rows.Length ? Picker.rows[1] : 0, rNote.id)
-Check("default search matches the tolerant count", Picker.total, Cards.SearchCountSimilar("cedar garden furniture", "all", 0))
+Check("default search matches whole-word count", Picker.total, Cards.SearchCount("cedar garden furniture", "all", 0))
 
 Picker.search.Value := "furniture spring cedar"
 Picker.vagueCtl.Value := 1
@@ -108,7 +108,7 @@ CheckTrue("any-word search finds the note", Picker.total >= 1)
 Picker.search.Value := "cedar gardn furnitur"
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
-CheckTrue("typo-tolerant default still finds the note", Picker.total >= 1)
+Check("misspelled word finds nothing in whole-word default", Picker.total, 0)
 
 ; (3) pick: the payload must reach the writer the product supplies. This stub
 ; stands in for the clipboard; the real clipboard is never touched.

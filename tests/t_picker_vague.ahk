@@ -2,7 +2,7 @@
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_picker_vague.ahk
-; Headless wiring test for the "Any-word search" toggle in modules/picker.ahk.
+; Headless wiring test for the "Any-word search" toggle in modules/picker.ahk (whole-word default).
 ; Drives a hidden Picker._Build() GUI against a disposable database; never
 ; calls Picker.Open or gui.Show. Creates tests\t_picker_vague.db.
 ;
@@ -73,14 +73,14 @@ Check("default vague state", Picker.vague, false)
 Check("default checkbox value", Picker.vagueCtl.Value, 0)
 Check("picker kind starts all", Picker.kind, "all")
 
-; --------------------------------------------------------------- tolerant default
+; --------------------------------------------------------------- whole-word default
 Picker.search.Value := "purple garage"
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
 Picker._Refresh(true)
-Check("tolerant default total matches direct count", Picker.total, Cards.SearchCountSimilar("purple garage", Picker.kind, Picker.sinceUs))
-CheckTrue("tolerant default keeps the best row first", Picker.rows.Length ? Picker.rows[1] = rA.id : false)
-CheckTrue("tolerant default total >= 3", Picker.total >= 3)
+Check("default total matches direct count", Picker.total, Cards.SearchCount("purple garage", Picker.kind, Picker.sinceUs))
+CheckTrue("default keeps both-words row first", Picker.rows.Length ? Picker.rows[1] = rA.id : false)
+Check("default total 1 (requires words)", Picker.total, 1)
 
 ; ---------------------------------------------------------------- vague on
 Picker.vagueCtl.Value := 1
@@ -100,13 +100,14 @@ Picker._Refresh(true)
 Check("vague empty total image", Picker.total, 5)
 CheckTrue("image id in rows", _Contains(Picker.rows, rI.id))
 
-; --------------------------------------------------------------- tolerant back off
+; --------------------------------------------------------------- back default
 Picker.search.Value := "purple garage"
 Picker.vagueCtl.Value := 0
 Picker._OnVagueChanged()
 Picker._Refresh(true)
-Check("unchecking vague restores tolerant default", Picker.similar, true)
-Check("tolerant off returns direct count", Picker.total, Cards.SearchCountSimilar("purple garage", Picker.kind, Picker.sinceUs))
+Check("unchecking vague restores whole-word default", Picker.vague, false)
+Check("default off returns direct count", Picker.total, Cards.SearchCount("purple garage", Picker.kind, Picker.sinceUs))
+Check("whole-word default total 1 uncheck", Picker.total, 1)
 
 ; -------------------------------------------------------------- direct api check
 Picker.vagueCtl.Value := 1

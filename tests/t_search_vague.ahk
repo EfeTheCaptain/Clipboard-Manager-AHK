@@ -153,6 +153,17 @@ CheckTrue("vague paging covers all rows exactly once", ok && collected = totalVa
 
 ; -------------------------------------------------------------- empty needle
 Check("empty vague = all rows", Cards.SearchCountVague("", "", 0), 9)
+; -------------------------------------------------- whole-word in any-word mode
+w1 := Product.IntakeText("-burn in log", "notepad.exe", "W1")
+w2 := Product.IntakeText("run burn* now", "notepad.exe", "W2")
+w3 := Product.IntakeText("b u r n", "notepad.exe", "W3")
+w4 := Product.IntakeText("only -urn here", "notepad.exe", "W4")
+Check("vague whole word burn count", Cards.SearchCountVague("burn", "", 0), 2)
+Check("exact burn excludes spaced letters", Cards.SearchCount("burn", "", 0), 2)
+Check("vague whole word urn count", Cards.SearchCountVague("urn", "", 0), 1)
+Check("vague burn report count", Cards.SearchCountVague("burn report", "", 0), 2)
+for wid in [w1.id, w2.id, w3.id, w4.id]
+Cards.Delete(wid)
 
 ; -------------------------------------------------------------- cleanup
 if (g_fail = 0) {

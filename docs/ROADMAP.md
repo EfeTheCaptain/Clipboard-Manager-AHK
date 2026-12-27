@@ -2087,3 +2087,61 @@ Test files updated for the reversed rules (full list): `t_cards.ahk`,
 `t_picker_bars.ahk`, `t_wire_picker.ahk`, `t_settings.ahk`, `t_settings_ui.ahk`.
 Unchanged: `t_thumbs.ahk`.
 
+## 30. Slice 17 — whole-word search default, Any-word checkbox only, typo mode removed (2026-12-27)
+
+Spec: `docs/SPEC.md` §17 (supersedes §1 item 2, §11.1 "Preserved exactly", §15.5 trigram
+note). Source: owner bug report, `docs/CHANGES.md` 2026-12-27. Decisions and the
+assumptions A17-1..6 are in SPEC §17.0 (reject there first).
+
+Lane A — cards (`modules/cards.ahk`), first:
+- A1. `_Where` metadata branch: replace `LIKE '%w%'` on source_app/source_title with the
+  padded whole-token test of SPEC §17.2 (shared separator constant). FTS branch unchanged.
+- A2. `_WhereVague` metadata branch: same whole-token test. Score/ordering unchanged.
+- A3. Delete `PageSimilar`, `SearchCountSimilar`, `_SimilarPool`, `_SimilarRanked` and
+  trigram/IDF helpers. Read bounds first; nothing else in the file may change.
+- Depends: none. Seam: `Cards.Page/SearchCount(needle, kind, offset, limit, sinceUs)` and
+  `PageVague/SearchCountVague` signatures unchanged.
+
+Lane B — picker (`modules/picker.ahk`), after Lane A:
+- B1. Delete `static similar`, the `similar` branch in `_RefreshInner` (lines ~819-823,
+  ~834-838) and `Picker.similar := !Picker.vague` in `_OnVagueChanged` (~726-728).
+- B2. Checkbox text `Any-word search` (~328), default unchecked, comment ~326 updated;
+  delete any second mode control. Status text: no typo wording (grep "typo" = 0 in file).
+- Depends: A3 (no caller of deleted API).
+
+Lane C — tests, after their module lane:
+- C1. `tests/t_picker_similar.ahk`: rewrite (keep filename). Assert: `Picker.similar` no
+  longer exists; default search is whole-word; Any-word checkbox returns any-word rows.
+- C2. `tests/t_picker_vague.ahk` :81,108,109: replace `SearchCountSimilar` with
+  `Cards.SearchCount`; drop "tolerant default" assertions (:108 `Picker.similar`).
+- C3. `tests/t_first_run.ahk` :100: `SearchCountSimilar` → `Cards.SearchCount`.
+- C4. `tests/t_search_similar.ahk` and `tests/t_measure_similar.ahk`: delete. Check
+  `tests\run_tests.ps1` for references first; if it names them, stop and ask the
+  orchestrator (runner is owner-untouched, A10).
+- C5. `tests/t_search_vague.ahk`: add whole-word cases (below) if not already present.
+- C6. `tests/t_cards.ahk`: add the burn cases; keep 204-211 unchanged.
+- Depends: A1-A3, B1-B2 respectively.
+
+Docs (after C1-C6 green):
+- D1. `docs/SPEC.md`: §17 already written; add one-line pointer in §0 if owner wants.
+  Do not edit other sections.
+- D2. `docs/CHANGES.md`: log the slice and gate counts (orchestrator).
+
+Done when:
+- A seeded disposable DB with rows "-burn", "burn*", "-*burn!", "burn..", "burn-",
+  "b u r n", "-urn", "burning", and app "Turnip": picker default search "burn" returns
+  exactly {"-burn","burn*","-*burn!","burn..","burn-"}; "b u r n", "-urn", "burning" and
+  "Turnip" never match.
+- "burn report" (default) returns only rows containing both whole words; with Any-word
+  checked it returns rows with either, ranked by matched-word count descending.
+- Picker has one checkbox "Any-word search", unchecked on launch; no `Picker.similar`,
+  no `Cards.*Similar`, no trigram code in `modules/` (grep = 0), no "typo" in picker UI text.
+- `t_cards` 204-211 (bug-report, bug-report:, src/app.ahk, a-b_c@example.com, phrase,
+  operator-only) pass unchanged; `t_picker_vague`, `t_picker_similar`, `t_first_run`,
+  `t_search_vague` each run directly as `AutoHotkey64.exe /ErrorStdOut tests\t_*.ahk`
+  → pass counts pasted (A10).
+- `t_store_picker.ahk` word-search asserts (:101-105) pass once run; that is the window
+  suite and runs only with owner go (SPEC §17.4; owner must confirm before the run).
+- Full suite `tests\run_tests.ps1` → `SUITE_VERDICT=ALL_PASS`; app starts unarmed
+  (no hotkey armed, no real clipboard read) in the smoke check.
+

@@ -72,7 +72,6 @@ class Picker {
     static kind := "all"
     static sinceUs := 0
     static vague := false
-    static similar := true
     static loaded := 0         ; rows currently in the control
     static total := 0          ; rows matching the current filter
     static searchTimer := 0
@@ -323,8 +322,9 @@ class Picker {
         Picker.timeCtl.Value := 1
         Picker.timeCtl.OnEvent("Change", ObjBindMethod(Picker, "_OnFilterChanged"))
 
-        ; Unchecked = typo/suffix-tolerant search (the default); checked = any-word
-        ; search (any word suffices, best matches first). Session-only state.
+        ; Unchecked (default) = every typed word must appear whole word;
+        ; checked = any-word search (any word suffices, best matches first).
+        ; Session-only state.
         Picker.vagueCtl := g.Add("Checkbox", "x600 y12 w160 h26 cD8D8D8", "Any-word search")
         Picker.gearBtn := g.Add("Button", "x766 y12 w34 h26 Background323232 cD8D8D8", Chr(0x2699))
         Picker.gearBtn.OnEvent("Click", ObjBindMethod(Picker, "_OnGearClick"))
@@ -723,9 +723,6 @@ class Picker {
     ; checked and 0 when unchecked, so compare explicitly.
     static _OnVagueChanged(*) {
         Picker.vague := (Picker.vagueCtl.Value = 1)
-        ; The typo/suffix-tolerant ranking is always the default, so turning the
-        ; any-word option off returns to it.
-        Picker.similar := !Picker.vague
         Picker._Refresh(true)
     }
 
@@ -814,13 +811,10 @@ class Picker {
     static _RefreshInner(reset) {
         needle := Picker.search.Value
         if (reset) {
-            ; similar = typo/suffix-tolerant trigram ranking, NOT meaning/semantic search.
-            ; Tab counts unchanged (Cards.Counts).
-            Picker.total := Picker.similar
-                ? Cards.SearchCountSimilar(needle, Picker.kind, Picker.sinceUs)
-                : Picker.vague
-                    ? Cards.SearchCountVague(needle, Picker.kind, Picker.sinceUs)
-                    : Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
+            ; Unchecked checkbox = whole-word AND default; checked = any-word OR.
+            Picker.total := Picker.vague
+                ? Cards.SearchCountVague(needle, Picker.kind, Picker.sinceUs)
+                : Cards.SearchCount(needle, Picker.kind, Picker.sinceUs)
             Picker.lv.Delete()
             Picker.rows := []
             Picker.loaded := 0
@@ -831,11 +825,9 @@ class Picker {
             Picker._UpdateChrome()
             return
         }
-        page := Picker.similar
-            ? Cards.PageSimilar(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
-            : Picker.vague
-                ? Cards.PageVague(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
-                : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+        page := Picker.vague
+            ? Cards.PageVague(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
+            : Cards.Page(needle, Picker.kind, Picker.loaded, Picker.pageSize, Picker.sinceUs)
         now := SQLiteTest._WallClockUs()
         for _, row in page {
             ; Rows are text only: no in-row thumbnail, no placeholder icon.
@@ -1475,7 +1467,7 @@ class Picker {
     ; Puts the search box back the way the owner left it: query gone, placeholder
     ; hint showing, X hidden. Called on every way the window goes away (hide,
     ; dismissal, lock, pick, close) and again at open, so no session inherits a
-    ; stale query. Tab, time filter and the vague/similar toggles are NOT touched:
+    ; stale query. Tab, time filter and the vague toggle are NOT touched:
     ; the owner asked only for the search text to clear. Safe before any controls
     ; exist (guard below) and cheap enough to call twice in one path.
     static _ResetSearchState() {

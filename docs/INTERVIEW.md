@@ -49,3 +49,8 @@ Status: asked.
 - Q: row gap base? -> (verbatim): "Keep 52 px base, allow negative"
 - Q: hover box form? -> (verbatim): "Wrapped box beside the row (Recommended)"
 - Q: empty rectangle and images in All? -> (verbatim): "There is a slight but huge issue Images are not shown in the "all" tab or any other tab other than Images tab... Also mini preview box doesn't even work on the images tab... Big Preview pane on the right stays. Remove those mini preview boxes in my opinion"
+
+## Q-2026-12-27-a: search should match words, not letter fragments
+- Q: after making "burn" match only the word burn, what happens to the two existing search options (default partial/typo mode and the "Any-word search" checkbox)? -> (verbatim): "Which option closest I described ?"
+- INTERPRETED: pick the option closest to the user's description -> Option A: default search requires every typed word to appear as a whole word (punctuation around the word is fine, e.g. -burn, burn*, -*burn!); the "Any-word search" checkbox stays (any typed word suffices); the partial/typo (trigram) mode is removed, so no new controls.
+- Verified cause: Picker defaults similar := true (modules\picker.ahk:75) and runs Cards.PageSimilar / SearchCountSimilar, a character-trigram cosine (modules\cards.ahk:299-374); "burn" shares trigrams "urn" and "rn " with "-urn".

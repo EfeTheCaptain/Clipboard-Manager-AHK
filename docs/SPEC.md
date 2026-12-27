@@ -34,7 +34,7 @@ off-by-default picker mode and this stage's measurement/security rules.
 ## 1. Required behaviour
 
 1. **[decided]** Bekko is a fourth optional picker mode, off by default, injected only in synthetic harnesses (A2).
-2. **[decided]** Exact search, Any-word search (`vague`), and Typo/suffix-tolerant search (`similar`) keep their current SQL, ranking, labels, and behaviour. Turning meaning off restores whichever keyword mode the user explicitly selects; there is no silent fallback.
+2. **[decided 2026-12-27, §17]** Picker keyword search is whole-word search by default and Any-word search (`vague`) behind its one checkbox. Typo/suffix-tolerant search (`similar`) is removed. Turning meaning off restores whichever keyword mode the user explicitly selects; there is no silent fallback.
 3. **[decided]** Only synthetic items are indexed, only into a disposable CVLT `SecureStore` opened on `:memory:` and saved as a sealed image under `tests\_meaning*`; the owner's history and plaintext production DB are never opened, read, or changed.
 4. **[decided]** Content-derived vectors live in the same sealed SQLite image as history. No plaintext vector file, sidecar DB, cache spill, temp vector dump, or log containing query/item text is permitted.
 5. **[decided]** Model and tokenizer files are verified by SHA-256 before loading. Missing/mismatched runtime or model files produce a visible fixed error; neither the app nor the gate downloads anything.
@@ -204,13 +204,13 @@ Owner request (session 2026-12-19): cohesive dark-gray/light-gray theme across t
 
 ## 11.1 Required behavior (all testable; Done when items live in ROADMAP §22)
 
-**[decided] Theme.** Window, search Edit, time ComboBox, both mode checkboxes, tab Text strip, ListView, preview area and status Text share one palette: dark-gray backgrounds (`#2E2E2E` window, `#323232` control field), light-gray text (`#D8D8D8`), subtle accent for the selected tab (`#465A7E`-family; exact values are constants in one `Picker.theme` Map so they can be tuned in one place). No control remains native-light except the ListView selection highlight (A3) and the ComboBox drop-down (system-drawn; background of the closed control is dark).
+**[decided] Theme.** Window, search Edit, time ComboBox, the Any-word checkbox (§17), tab Text strip, ListView, preview area and status Text share one palette: dark-gray backgrounds (`#2E2E2E` window, `#323232` control field), light-gray text (`#D8D8D8`), subtle accent for the selected tab (`#465A7E`-family; exact values are constants in one `Picker.theme` Map so they can be tuned in one place). No control remains native-light except the ListView selection highlight (A3) and the ComboBox drop-down (system-drawn; background of the closed control is dark).
 
 **[decided] Details column gone.** List columns: Kind, Item, Age. Item column takes all remaining width. On no resize does any column push a horizontal scrollbar into existence.
 
 **[decided] Readability.** Font `s11`, row height set by the attached ImageList's cell height (per §16: the empty row-height list, `Max(22, 52 + row_gap)`), preview Edit same font.
 
-**[decided] Responsive layout.** `_OnSize` repositions every control from the client rect: top row (search flexes, combo fixed 140, two checkboxes fixed, right-anchored), tab strip full width, list 65% / preview 35% split (existing ratio), status line at bottom, ListView columns re-fit. At `MinSize` 760×440 nothing overlaps and no horizontal scrollbar appears (currently the right checkbox at fixed x=730 falls off a 720-wide window — an existing defect this slice fixes).
+**[decided] Responsive layout.** `_OnSize` repositions every control from the client rect: top row (search flexes, combo fixed 140, one checkbox fixed, right-anchored, §17), tab strip full width, list 65% / preview 35% split (existing ratio), status line at bottom, ListView columns re-fit. At `MinSize` 760×440 nothing overlaps and no horizontal scrollbar appears (currently the right checkbox at fixed x=730 falls off a 720-wide window — an existing defect this slice fixes).
 
 **[decided 2026-12-19 — REVERSED by owner 2026-12-23, see §16] Thumbnails.** No in-row thumbnails and no placeholder icons: every list row is text-only (kind label + metadata), and the right-hand preview pane is the only picture display in the picker. The original requirement — 40×40 letterboxed in-row thumbnails with a bounded cache and a fallback icon, generated only from the loader's in-memory PNG bytes — is dead; it never rendered for the owner, and the never-filled placeholder slot is what produced the "empty rectangle" he pointed at in the main window.
 
@@ -218,7 +218,7 @@ Owner request (session 2026-12-19): cohesive dark-gray/light-gray theme across t
 
 **[decided] Text preview.** Wrapped (`+Wrap`, byte-untouched text), first-30-line behavior, updates on selection change — all unchanged from commit 941334e, re-verified by tests.
 
-**[decided] Preserved exactly.** Tab counts in tab labels; kind/time filters; exact/any-word/typo search modes and their mutual exclusion; borderless window, click-outside dismissal, Escape dismissal, idle auto-lock and vault lock flow; Enter picks and paste decision flow; Del deletes card+payload; Ctrl+P pins; keyboard Up/Down/Page/Home/End/Ctrl+arrows/Tab navigation; wheel pagination. `Picker.Open` return shape `{openMs, rows, total}` unchanged. `Picker.StatusText`, `Picker.CanRestoreFocus`, `_ShouldLockNow` untouched.
+**[decided] Preserved exactly.** Tab counts in tab labels; kind/time filters; whole-word search and the Any-word checkbox (§17; typo mode removed); borderless window, click-outside dismissal, Escape dismissal, idle auto-lock and vault lock flow; Enter picks and paste decision flow; Del deletes card+payload; Ctrl+P pins; keyboard Up/Down/Page/Home/End/Ctrl+arrows/Tab navigation; wheel pagination. `Picker.Open` return shape `{openMs, rows, total}` unchanged. `Picker.StatusText`, `Picker.CanRestoreFocus`, `_ShouldLockNow` untouched.
 
 **[decided] Data safety invariants.** This slice never writes image bytes anywhere: no files at all in the thumbnail/preview path (scan test). It never modifies stored or pasted bytes: decode is read-only; the paste path (`Recall._PlaceImage` → `Store_LoadPicture` → `PutPicture`) is not edited. All new GDI+/GDI work is via `DllCall` on `gdiplus.dll`/`gdi32.dll`/`comctl32.dll` (Windows components, not new dependencies) plus the already-vendored ImagePut (`stage0_lib/imageput.ahk`, MIT, pinned — already included by `modules/picture.ahk`) used only for decoding PNG bytes to a GDI+ bitmap, as `t_picture.ahk` already does.
 
@@ -1466,7 +1466,7 @@ still pending and must NOT be invented — see the blocked-verdict report.)*
   `INSERT INTO items_fts(rowid, text_content) SELECT id, IFNULL(prefix,'') FROM items`.
 - `[decided]` `LikeScan` matches `prefix`; `SearchForString` keeps `text_content`
   (retention) plus the FTS check.
-- `[decided]` Trigram similarity ranking (`Cards._SimilarRanked`) folds
+- `[superseded 2026-12-27, §17: `_SimilarRanked` is removed]` Trigram similarity ranking (`Cards._SimilarRanked`) folds
   `row["prefix"]` instead of `row["text_content"]`.
 - `[decided]` `Transfer.Import` runs `SyncSearchPrefixes` on success (changed 0).
 - `[decided]` Changing `search_prefix_kb` in settings → `ConfigureSearchPrefix` +
@@ -1681,4 +1681,110 @@ Owner quotes (verbatim, 2026-12-23):
 Meaning-search image policy; text-kind tabs gaining images; preview-pane changes
 beyond the already-removed frame; the OS-viewer full-size flow; capture, storage and
 paste paths.
+
+## 17. Word search default (2026-12-27, user bug report)
+
+Source: owner, verbatim: "Search function searches letters not words. I search word
+"burn". Result show where "-urn" found. I want *burn*. So -burn, burn-, burn*, burn!
+burn.., -*burn!; should be accepted but not things like b, u, r, n or combination of
+those letters. Search not practical currently." Owner chose the option "every typed
+word must appear as a whole word". Supersedes §1 item 2, §11.1 "Preserved exactly",
+§15.5 trigram note, §16.1-5 Similar bullet, §5 status text for typo mode, §7 step 4
+"Typo remains" sentence. Where this section and those disagree, this section wins.
+
+### 17.0 Assumptions (reject in one pass if wrong)
+
+- **[assumed A17-1] Metadata is also whole-word.** `source_app`/`source_title` are
+  matched by whole token, not substring: "urn" must not match app "Turnip"; "burn"
+  matches app "Burn Notes" but not "Burnt". Same rule in default and Any-word modes.
+- **[assumed A17-2] Metadata case folding is ASCII only** (SQLite `lower()`). Text
+  content keeps full Unicode folding via FTS unicode61. Non-ASCII app titles may differ
+  in case-insensitive matching; the owner is told this, not silently accepted.
+- **[assumed A17-3] No stemming.** "burn" does not match "burning", "burnt", "burns".
+- **[assumed A17-4] Token boundary = any non-alphanumeric character** (FTS unicode61
+  rule). `_` counts as a separator: "burn_out" contains whole words burn and out.
+- **[assumed A17-5] Whole-phrase `_Where` is NOT used for multi-word.** Words match in
+  any order and need not be adjacent. Quoting punctuation inside one typed token
+  (e.g. "bug-report", "src/app.ahk") keeps today's adjacency for that token (t_cards
+  204-211 stay green).
+- **[assumed A17-6] Empty query lists everything; a punctuation-only query matches
+  nothing** (unchanged, t_cards 211).
+- **[decided] Typo/trigram mode is removed, not parked.** No "similar" code, flag, or
+  test remains.
+
+### 17.1 Rules
+
+1. Picker has exactly ONE search checkbox: `Any-word search`, unchecked on every
+   launch, no persisted setting. No other mode control exists.
+2. Default (unchecked): split the trimmed query on whitespace. An item matches iff
+   EVERY typed word occurs as a whole token in `text_content` (FTS) OR, per word, in
+   the metadata token set of `source_app`+`source_title` (A17-1). Order is free.
+3. Any-word (checked): an item matches iff ANY typed word matches as a whole token
+   (same per-word test as rule 2). Rank by number of distinct matched words, descending,
+   then the existing pinned/time/id order (`_WhereVague` score already does this).
+4. Forbidden in every picker keyword path: substring, infix, subsequence, and trigram
+   matching. A row containing only "-urn", "b u r n" or scattered letters never matches
+   "burn".
+5. Prefix truncation unchanged: only the first `search_prefix_kb` KB of text is
+   FTS-searchable; metadata is always searchable.
+6. Images: §16.1-5 holds (images in All; matched only through metadata). Meaning
+   search unchanged (§0 A5).
+7. Status text: no typo wording remains. Exact/any-word labels otherwise unchanged.
+
+### 17.2 Implementation decisions (recommended, decided here)
+
+- **Default path = existing exact `Cards._Where` / `Cards.Page` / `Cards.SearchCount`.**
+  Correction to the 2026-12-27 brief: `SanitizeFTS5` (database.ahk:387-398) does NOT
+  quote the whole needle as one phrase. It quotes each whitespace token separately, so
+  the FTS part is already an AND of every word, any order. The only defect in
+  `_Where` is the metadata branch: `LIKE '%word%'` is substring, which violates rule 4.
+  Fixing that one branch (A17-1) is cheaper and leaner than a new per-word SQL builder.
+- **Any-word path = existing `Cards._WhereVague` / `PageVague` / `SearchCountVague`**,
+  with the same metadata fix.
+- **Remove the similar API:** delete `Cards.PageSimilar`, `Cards.SearchCountSimilar`,
+  `Cards._SimilarPool`, `Cards._SimilarRanked` and their trigram/IDF helpers
+  (cards.ahk ~205-374; confirm exact bounds by reading before cutting). Picker is the
+  only production caller (verified: picker.ahk:820, :835). Keeping them as dead API
+  would keep the exact code that produced the "-urn" hit one edit away from being
+  re-wired.
+- **Metadata whole-token test (A17-1):** build one padded normalised string in SQL,
+  `' ' || lower(IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) || ' '`, with
+  every separator in the constant set below replaced by a space (nested `replace()`).
+  Each typed word is normalised with the same set in AHK and tested with
+  `instr(padded, ' ' || word || ' ') > 0`. Separator set (one constant, shared by SQL
+  builder and tests): space, tab, `- _ . , : ; ! ? * ( ) [ ] { } " ' / \ @ # & + = | < > ~`.
+  Characters outside the set that are not letters/digits are not covered by this list;
+  the coder must test each set member once.
+- **Test files:** `t_search_similar.ahk` and `t_measure_similar.ahk` are deleted.
+  `t_picker_similar.ahk` keeps its filename (roadmap and runner reference it) and is
+  rewritten to test the whole-word default and the Any-word checkbox. `t_first_run.ahk:100`
+  and `t_picker_vague.ahk:81,108,109` switch from `SearchCountSimilar` to
+  `Cards.SearchCount`. Runner (`tests\run_tests.ps1`) is edited only if it names a deleted
+  file; that edit needs orchestrator approval first (A10 keeps the runner untouched).
+
+### 17.3 Logic simulation (realistic sequence)
+
+Disposable DB: A text "-burn"; B text "b u r n"; C text "-urn"; D text "burning";
+E text "x" with source_app "Turnip"; F text "burn* report!".
+
+1. Open picker, box empty, checkbox unchecked (default). Type "burn": FTS hits A, F;
+   B, C, D, E do not match. Result {A, F}. Count = page length.
+2. Type "burn report": default requires both words. F matches (both whole tokens);
+   A does not. Result {F}.
+3. Tick Any-word: "burn report" matches A, F (burn) and any row with "report"; ranked
+   F first (2 words), then A (1 word).
+4. Type "urn" with checkbox unchecked: C matches (whole token "urn"); E does not, since
+   "Turnip" is not token "urn" (A17-1).
+5. Clear query: all rows listed (A17-6).
+
+Contradiction found: §1 item 2 and §5/§11.1 said typo search keeps "current ranking",
+which is the cause of step 1's bug under the old default. Resolved by this section,
+which supersedes them. The brief's claim that SanitizeFTS5 makes one phrase was
+checked against the code and is false (see 17.2); it changes the fix to a single branch.
+
+### 17.4 Out of scope
+
+Stemming or fuzzy matching of any kind; meaning search changes; kind/time filters;
+capture, storage, paste paths; FTS prefix length; the window suite (`t_store_picker`)
+is not run without owner go.
 

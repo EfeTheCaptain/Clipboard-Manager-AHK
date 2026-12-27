@@ -208,197 +208,6 @@ class Cards {
         return SQLiteTest.Query(sql, params*)
     }
 
-    ; Meaning-based (character-trigram) recall. Beginning step only: catches
-    ; morphology / Turkish suffix variation, truncated or typo'd words and
-    ; forgotten word order. It is NOT true synonym recall - trigrams share
-    ; no semantic knowledge, so "car" and "automobile" will not match.
-    ; Zero downloads, zero stored index: the pool and scores are computed per
-    ; query over a bounded candidate pool (see _SimilarPool cap).
-    static SearchCountSimilar(needle, kind := "", sinceUs := 0) {
-        return Cards._SimilarRanked(needle, kind, sinceUs).Length
-    }
-
-    static PageSimilar(needle, kind, offset, limit, sinceUs := 0) {
-        ranked := Cards._SimilarRanked(needle, kind, sinceUs)
-        out := []
-        if (offset < 0)
-            offset := 0
-        i := offset + 1
-        while (i <= ranked.Length && out.Length < limit) {
-            out.Push(ranked[i])
-            i += 1
-        }
-        return out
-    }
-
-    ; Fold Turkish/ASCII variants and punctuation into a comparable lowercase
-    ; token stream. NO non-ASCII literals in source (files may be read as ANSI):
-    ; every special character enters via Chr().
-    static _FoldSearch(s) {
-        s := StrReplace(s, Chr(0x130), "i")
-        s := StrReplace(s, Chr(0x131), "i")
-        s := StrReplace(s, Chr(0x15E), "s")
-        s := StrReplace(s, Chr(0x11E), "g")
-        s := StrReplace(s, Chr(0xDC), "u")
-        s := StrReplace(s, Chr(0xD6), "o")
-        s := StrReplace(s, Chr(0xC7), "c")
-        s := StrReplace(s, Chr(0xE7), "c")
-        s := StrReplace(s, Chr(0xF6), "o")
-        s := StrReplace(s, Chr(0xFC), "u")
-        s := StrReplace(s, Chr(0x11F), "g")
-        s := StrReplace(s, Chr(0x15F), "s")
-        s := StrReplace(s, Chr(0xE2), "a")
-        s := StrReplace(s, Chr(0xEE), "i")
-        s := StrReplace(s, Chr(0xFB), "u")
-        s := StrReplace(s, Chr(0xC9), "e")
-        s := StrReplace(s, Chr(0xE9), "e")
-        s := StrLower(s)
-        s := RegExReplace(s, "[^a-z0-9]+", " ")
-        s := RegExReplace(s, " {2,}", " ")
-        s := Trim(s)
-        return s
-    }
-
-    ; Character-trigram set of a folded string. Each word is space-padded so
-    ; even short words yield padded trigrams.
-    static _Trigrams(folded) {
-        m := Map()
-        for _, word in StrSplit(folded, " ") {
-            if (word = "")
-                continue
-            padded := " " . word . " "
-            L := StrLen(padded)
-            i := 1
-            while (i + 2 <= L) {
-                m[SubStr(padded, i, 3)] := true
-                i += 1
-            }
-        }
-        return m
-    }
-
-    ; Bounded candidate pool (beginning-step bound: per-query compute, no stored
-    ; index). 2000 rows max keeps query's trigram work bounded. Rows beyond
-    ; newest 2000 (pinned/timestamp order) unreachable similar search
-    ; until stored index exists; each page/count call recomputes ranked pool.
-    static _SimilarPool(kind, sinceUs) {
-        clauses := []
-        params := []
-        if (kind != "" && kind != "all") {
-            clauses.Push("kind = ?")
-            params.Push(kind)
-        }
-        if (sinceUs > 0) {
-            clauses.Push("timestamp >= ?")
-            params.Push(sinceUs)
-        }
-        sql := "SELECT id, kind, prefix, size, timestamp, source_app, source_title, copy_count, pinned, image_path, image_w, image_h, text_content FROM items WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1") . " ORDER BY pinned DESC, timestamp DESC, id DESC LIMIT 2000"
-        return SQLiteTest.Query(sql, params*)
-    }
-
-    static _SimilarRanked(needle, kind, sinceUs) {
-        pool := Cards._SimilarPool(kind, sinceUs)
-        entries := []
-        for _, row in pool {
-            srcApp := (row["source_app"] = "" ? "" : row["source_app"])
-            srcTitle := (row["source_title"] = "" ? "" : row["source_title"])
-            prefixText := (row["prefix"] = "" ? "" : row["prefix"])
-            candFolded := Cards._FoldSearch(prefixText . " " . srcApp . " " . srcTitle)
-            entries.Push({row: row, tri: Cards._Trigrams(candFolded), sim: 0.0})
-        }
-        qMap := Cards._Trigrams(Cards._FoldSearch(needle))
-        ; Empty / punctuation-only query: pool rows in pool order, sim_score 0.
-        if (qMap.Count = 0) {
-            out := []
-            for _, e in entries {
-                e.row["sim_score"] := 0
-                out.Push(e.row)
-            }
-            return out
-        }
-        ; IDF over the pool.
-        df := Map()
-        for _, e in entries {
-            for tri, _ in e.tri {
-                if !df.Has(tri)
-                    df[tri] := 0
-                df[tri] += 1
-            }
-        }
-        N := pool.Length
-        idfFn := (tri) => Ln((N + 1) / (df.Get(tri, 0) + 1)) + 1
-        denQ := 0.0
-        for tri, _ in qMap {
-            v := idfFn(tri)
-            denQ += v * v
-        }
-        for _, e in entries {
-            denC := 0.0
-            for tri, _ in e.tri {
-                v := idfFn(tri)
-                denC += v * v
-            }
-            num := 0.0
-            for tri, _ in qMap {
-                if (e.tri.Has(tri)) {
-                    v := idfFn(tri)
-                    num += v * v
-                }
-            }
-            den := (denQ > 0 && denC > 0) ? Sqrt(denQ * denC) : 0
-            e.sim := (den > 0) ? (num / den) : 0
-        }
-        kept := []
-        for _, e in entries {
-            if (e.sim > 0)
-                kept.Push(e)
-        }
-        ; Insertion sort via _SimCmp (AHK Arrays have no Sort method); pool <= 2000.
-        i := 2
-        while (i <= kept.Length) {
-            cur := kept[i]
-            j := i - 1
-            while (j >= 1 && Cards._SimCmp(kept[j], cur) > 0) {
-                kept[j + 1] := kept[j]
-                j -= 1
-            }
-            kept[j + 1] := cur
-            i += 1
-        }
-        out := []
-        for _, e in kept {
-            e.row["sim_score"] := e.sim
-            out.Push(e.row)
-        }
-        return out
-    }
-
-    static _SimCmp(a, b) {
-        if (a.sim != b.sim) {
-            if (a.sim > b.sim)
-                return -1
-            return 1
-        }
-        pa := a.row["pinned"], pb := b.row["pinned"]
-        if (pa != pb) {
-            if (pa > pb)
-                return -1
-            return 1
-        }
-        ta := a.row["timestamp"], tb := b.row["timestamp"]
-        if (ta != tb) {
-            if (ta > tb)
-                return -1
-            return 1
-        }
-        ia := a.row["id"], ib := b.row["id"]
-        if (ia > ib)
-            return -1
-        if (ia < ib)
-            return 1
-        return 0
-    }
-
     static Full(id) {
         rows := SQLiteTest.Query(
             "SELECT id, text_content, fingerprint, kind, source_app, source_title,"
@@ -456,25 +265,53 @@ class Cards {
     ; part of the item so an image is findable by where it came from.
     ;   - Words are matched through the FTS index, which needs a sanitised
     ;     phrase list; punctuation that is not FTS syntax is neutralised there.
-    ;   - The same words are also matched against "source_app source_title" with
-    ;     LIKE, so an item with no text is still found by its origin.
+    ;   - The same words are also matched against source_app/source_title as
+    ;     whole tokens (instr over space-padded lowercased text), so an item
+    ;     with no text is still found by its origin.
+    ; Whole-word metadata helpers (SPEC 17, 2026-12-27): source_app / source_title
+    ; matched per whole token, never substring. One separator set shared
+    ; by SQL normaliser and query-side normaliser below.
+    static _MetaSepCodes() {
+        return [9, 45, 95, 46, 44, 58, 59, 33, 63, 42, 40, 41, 91, 93, 123, 125, 34, 39, 47, 92, 64, 35, 38, 43, 61, 124, 60, 62, 126]
+    }
+    static _MetaExprSql() {
+        e := "lower(IFNULL(source_app,'') || ' ' || IFNULL(source_title,''))"
+        for code in Cards._MetaSepCodes()
+            e := "replace(" . e . ", char(" . code . "), ' ')"
+        return "(' ' || " . e . " || ' ')"
+    }
+    static _MetaWord(w) {
+        s := w
+        for code in Cards._MetaSepCodes()
+            s := StrReplace(s, Chr(code), " ")
+        s := RegExReplace(s, " {2,}", " ")
+        return Trim(StrLower(s))
+    }
+
     static _Where(needle, kind, sinceUs := 0) {
         params := []
         clauses := []
         n := Trim(RegExReplace(needle, "\s+", " "))
         if (n != "") {
             words := StrSplit(n, " ")
-            appParts := []
+            parts := []
+            metaExpr := Cards._MetaExprSql()
             for w in words {
-                appParts.Push("(IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) LIKE ?")
-                params.Push("%" . w . "%")
+                fts := SQLiteTest.SanitizeFTS5(w)
+                nw := Cards._MetaWord(w)
+                if (nw = "") {
+                    parts.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?))")
+                    params.Push(fts)
+                    continue
+                }
+                parts.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)"
+                    . " OR instr(" . metaExpr . ", ?) > 0)")
+                params.Push(fts, " " . nw . " ")
             }
-            clauses.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)"
-                . " OR (" . Cards._Join(appParts, " AND ") . "))")
-            params.InsertAt(1, SQLiteTest.SanitizeFTS5(n))
+            clauses.Push("(" . Cards._Join(parts, " AND ") . ")")
         }
         Cards._Filters(clauses, params, kind, sinceUs, false)
-        sql := "WHERE " . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1")
+        sql := "WHERE (" . (clauses.Length ? Cards._Join(clauses, " AND ") : "1=1") . ")"
         return {sql: sql, params: params}
     }
 
@@ -509,19 +346,34 @@ class Cards {
         scoreSql := "0"
         if (n != "") {
             words := []
-            for w in StrSplit(n, " ")
-                if (Trim(w) != "")
-                    words.Push(w)
+            seenW := Map()
+            for w in StrSplit(n, " ") {
+                if (Trim(w) = "")
+                    continue
+                key := StrLower(Trim(w))
+                if (seenW.Has(key))
+                    continue
+                seenW[key] := true
+                words.Push(Trim(w))
+            }
             groups := []
             scoreTerms := []
+            metaExpr := Cards._MetaExprSql()
             for w in words {
                 fts := SQLiteTest.SanitizeFTS5(w)
-                like := "%" . w . "%"
-                group := "(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR (IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) LIKE ?)"
-                groups.Push(group)
-                scoreTerms.Push("CASE WHEN (id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR (IFNULL(source_app,'') || ' ' || IFNULL(source_title,'')) LIKE ?) THEN 1 ELSE 0 END")
-                params.Push(fts, like)
-                scoreParams.Push(fts, like)
+                nw := Cards._MetaWord(w)
+                if (nw = "") {
+                    groups.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?))")
+                    scoreTerms.Push("CASE WHEN (id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?)) THEN 1 ELSE 0 END")
+                    params.Push(fts)
+                    scoreParams.Push(fts)
+                    continue
+                }
+                meta := "instr(" . metaExpr . ", ?) > 0"
+                groups.Push("(id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR " . meta . ")")
+                scoreTerms.Push("CASE WHEN (id IN (SELECT rowid FROM items_fts WHERE text_content MATCH ?) OR " . meta . ") THEN 1 ELSE 0 END")
+                params.Push(fts, " " . nw . " ")
+                scoreParams.Push(fts, " " . nw . " ")
             }
             clauses.Push("(" . Cards._Join(groups, " OR ") . ")")
             scoreSql := "(" . Cards._Join(scoreTerms, " + ") . ")"

@@ -2,8 +2,10 @@
 #SingleInstance Off
 #NoTrayIcon
 ; tests/t_picker_similar.ahk
-; Headless wiring test for the "Typo/suffix-tolerant search" toggle in modules/picker.ahk.
-; Drives a hidden Picker._Build() GUI against a disposable database; never
+; Headless wiring test picker search contract slice 17: default
+; search whole-word AND, Any-word search checkbox gives OR semantics,
+; and old trigram/typo mode (Picker.similar) gone.
+; Drives hidden Picker._Build() GUI disposable database; never
 ; calls Picker.Open or gui.Show. Creates tests\t_picker_similar.db.
 ;
 #Include %A_ScriptDir%\..\modules\utils.ahk
@@ -59,79 +61,103 @@ CheckTrue(name, cond) {
 SQLiteTest.Init(g_db)
 Cards.EnsureSchema()
 
-; A contains both query words; B/C each contain one; D none; one image row; one list row; one Turkish row.
-rA := Product.IntakeText("purple garage in a shed", "notepad.exe", "A title")
-rB := Product.IntakeText("purple bicycle outside", "notepad.exe", "B title")
-rC := Product.IntakeText("green garage door", "notepad.exe", "C title")
-rD := Product.IntakeText("unrelated row of text", "notepad.exe", "D title")
+rA := Product.IntakeText("-burn in log", "notepad.exe", "A title")
+rB := Product.IntakeText("run burn* now", "notepad.exe", "B title")
+rC := Product.IntakeText("burn.. report", "notepad.exe", "C title")
+rD := Product.IntakeText("b u r n", "notepad.exe", "D title")
+rE := Product.IntakeText("only -urn here", "notepad.exe", "E title")
+rF := Product.IntakeText("burning wood", "notepad.exe", "F title")
+rG := Product.IntakeText("no match at all", "turnip.exe", "Turnip")
+rH := Product.IntakeText("report only", "notepad.exe", "H title")
 rI := Cards.AddImage("img-fp-ps-1", 10, 10, 100, "C:\synthetic\ps.png", "mspaint.exe", "Paint")
-L := Product.IntakeText("alpha notebook`napple orchard`navocado toast", "notepad.exe", "L title")
-trText := "kitap" Chr(0x131) "lar masada duruyor"
-rT := Product.IntakeText(trText, "notepad.exe", "T title")
+rT := Product.IntakeText("kitap" Chr(0x131) "lar masada duruyor", "notepad.exe", "T title")
 
 ; ------------------------------------------------------------------ build it
 Picker._Build()
 Check("checkbox label", Picker.vagueCtl.Text, "Any-word search")
 Check("default vague state", Picker.vague, false)
 Check("default checkbox value", Picker.vagueCtl.Value, 0)
-Check("typo/suffix-tolerant search is default", Picker.similar, true)
 Check("picker kind starts all", Picker.kind, "all")
-Picker.search.Value := "purple garag"
-Picker._Refresh(true)
-similarPage := Cards.PageSimilar("purple garag", Picker.kind, 0, 1000, Picker.sinceUs)
-similarIds := []
-for _, row in similarPage
-    similarIds.Push(row["id"])
-Check("similar row count matches direct page", Picker.rows.Length, similarIds.Length)
-okOrder := true
-Loop Picker.rows.Length
-    if (Picker.rows[A_Index] != similarIds[A_Index])
-        okOrder := false
-CheckTrue("picker rows match PageSimilar order", okOrder)
+Check("Picker.similar gone", Picker.HasProp("similar"), false)
+Check("Cards.SearchCountSimilar is gone", Cards.HasProp("SearchCountSimilar"), false)
+Check("Cards.PageSimilar is gone", Cards.HasProp("PageSimilar"), false)
 
-; -------------------------------------------------------------- similar Turkish
-Picker.search.Value := "kitap masa"
-Picker.kind := "all"
+; --------------------------------------------------------------- default burn search
+Picker.search.Value := "burn"
 Picker._Refresh(true)
-CheckTrue("similar Turkish row contains T", _Contains(Picker.rows, rT.id))
+Check("burn total", Picker.total, 3)
+CheckTrue("burn rows contain A", _Contains(Picker.rows, rA.id))
+CheckTrue("burn rows contain B", _Contains(Picker.rows, rB.id))
+CheckTrue("burn rows contain C", _Contains(Picker.rows, rC.id))
+CheckTrue("burn rows exclude D (b u r n)", !_Contains(Picker.rows, rD.id))
+CheckTrue("burn rows exclude E (-urn)", !_Contains(Picker.rows, rE.id))
+CheckTrue("burn rows exclude F (burning)", !_Contains(Picker.rows, rF.id))
+CheckTrue("burn rows exclude G (Turnip)", !_Contains(Picker.rows, rG.id))
+Check("burn total matches direct count", Picker.total, Cards.SearchCount("burn", Picker.kind, Picker.sinceUs))
 
-; -------------------------------------------------------------- list searchable
-Picker.search.Value := "aple orchad"
-Picker.kind := "all"
+; --------------------------------------------------------------- whole-word multi-word
+Picker.search.Value := "burn report"
 Picker._Refresh(true)
-CheckTrue("similar list row contains L", _Contains(Picker.rows, L.id))
-CheckTrue("similar list first row is L", Picker.rows.Length ? Picker.rows[1] = L.id : false)
+Check("burn report default total", Picker.total, 1)
+CheckTrue("burn report default has C (both words)", _Contains(Picker.rows, rC.id))
+CheckTrue("burn report default excludes H (report only)", !_Contains(Picker.rows, rH.id))
+CheckTrue("burn report default excludes A (burn only)", !_Contains(Picker.rows, rA.id))
+CheckTrue("burn report default excludes B (burn only)", !_Contains(Picker.rows, rB.id))
 
-; -------------------------------------------------------------- image metadata
+; --------------------------------------------------------------- any-word on
+Picker.vagueCtl.Value := 1
+Picker._OnVagueChanged()
+Picker._Refresh(true)
+CheckTrue("any-word burn report includes all burn rows", _Contains(Picker.rows, rA.id) && _Contains(Picker.rows, rB.id) && _Contains(Picker.rows, rC.id))
+CheckTrue("any-word burn report includes H (report only)", _Contains(Picker.rows, rH.id))
+CheckTrue("any-word burn report still excludes D/E/F/G", !_Contains(Picker.rows, rD.id) && !_Contains(Picker.rows, rE.id) && !_Contains(Picker.rows, rF.id) && !_Contains(Picker.rows, rG.id))
+Check("any-word total matches direct count", Picker.total, Cards.SearchCountVague("burn report", Picker.kind, Picker.sinceUs))
+CheckTrue("any-word ranking puts two-word row first", Picker.rows.Length ? Picker.rows[1] = rC.id : false)
+
+; --------------------------------------------------------------- back default
+Picker.vagueCtl.Value := 0
+Picker._OnVagueChanged()
+Picker._Refresh(true)
+Check("unchecking vague restores whole-word default", Picker.vague, false)
+Check("whole-word default total burn report", Picker.total, Cards.SearchCount("burn report", Picker.kind, Picker.sinceUs))
+
+; --------------------------------------------------------------- punctuation token
+Picker.search.Value := "burn*"
+Picker._Refresh(true)
+Check("punctuation around token ignored", Picker.total, 3)
+CheckTrue("trailing-star token matches whole-word burn rows", _Contains(Picker.rows, rA.id) && _Contains(Picker.rows, rB.id) && _Contains(Picker.rows, rC.id))
+
+; --------------------------------------------------------------- image metadata
 Picker.kind := "image"
 Picker.search.Value := "mspaint"
 Picker._Refresh(true)
-Check("similar image total is 1", Picker.total, 1)
-CheckTrue("similar image first row is IMG", Picker.rows.Length ? Picker.rows[1] = rI.id : false)
-
-; -------------------------------------------------------------- exact All metadata
+Check("image metadata total 1", Picker.total, 1)
+CheckTrue("image metadata first row IMG", Picker.rows.Length ? Picker.rows[1] = rI.id : false)
 Picker.kind := "all"
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
-Picker.search.Value := "mspaint"
+Picker.search.Value := "paint"
 Picker._Refresh(true)
-CheckTrue("exact All rows include IMG", _Contains(Picker.rows, rI.id))
+Check("All tab metadata search finds image title word", Picker.total, 1)
 
-; -------------------------------------------------------------- empty similar
+; --------------------------------------------------------------- whole-word metadata
+Picker.search.Value := "urn"
+Picker._Refresh(true)
+Check("urn matches only whole-word urn row", Picker.total, 1)
+CheckTrue("urn row is E", _Contains(Picker.rows, rE.id))
+CheckTrue("urn excludes G (Turnip is not substring hit)", !_Contains(Picker.rows, rG.id))
+Picker.search.Value := "turnip"
+Picker._Refresh(true)
+Check("turnip finds G", Picker.total, 1)
+
+; --------------------------------------------------------------- Turkish whole-word
+Picker.search.Value := "kitap" Chr(0x131) "lar"
+Picker._Refresh(true)
+CheckTrue("Turkish whole-word row contains T", _Contains(Picker.rows, rT.id))
+
+; --------------------------------------------------------------- empty query
 Picker.search.Value := ""
 Picker._Refresh(true)
-CheckTrue("empty similar includes IMG", _Contains(Picker.rows, rI.id))
-CheckTrue("empty similar contains L", _Contains(Picker.rows, L.id))
-
-; ------------------------------------------------- still exact when similar off
-Picker.search.Value := "purple garage"
-Picker.vagueCtl.Value := 0
-Picker._OnVagueChanged()
-Picker.similar := false
-Picker._Refresh(true)
-Check("explicit exact mode returns 1", Picker.total, 1)
-Picker.similar := true
-Picker._Refresh(true)
+Check("empty total every row", Picker.total, Cards.Counts().total)
+CheckTrue("empty rows include IMG", _Contains(Picker.rows, rI.id))
 
 ; ------------------------------------------------------------------- cleanup
 Picker.Close()

@@ -210,6 +210,28 @@ Check("a bracketed phrase is found", Cards.Page("bug-report: src/app.ahk", "all"
 Check("the punctuated count agrees with the page", Cards.SearchCount("bug-report", "all"), 1)
 Check("an operator-only query matches nothing", Cards.Page("- : ()", "all", 0, 100).Length, 0)
 Cards.Delete(p1)
+; Whole-word search (SPEC 17, 2026-12-27): query words must be whole tokens;
+; punctuation around the token is fine; letter fragments and substrings never match.
+b1 := Cards.Add("-burn in log", "text").id
+b2 := Cards.Add("run burn* now", "text").id
+b3 := Cards.Add("burn..", "text").id
+b4 := Cards.Add("b u r n", "text").id
+b5 := Cards.Add("only -urn here", "text").id
+b6 := Cards.Add("burning wood", "text").id
+b7 := Cards.Add("no match at all", "turnip.exe", "Turnip").id
+Check("whole word burn finds hyphenated -burn", Cards.SearchCount("burn", "all"), 3)
+Check("whole word burn excludes spaced letters", Cards.Page("burn", "all", 0, 100).Length, 3)
+Check("whole word urn does not match Turnip app", Cards.SearchCount("urn", "all"), 1)
+Check("whole word turnip matches app Turnip", Cards.SearchCount("turnip", "all"), 1)
+CheckTrue("burn* token query finds star row", Cards.Page("burn*", "all", 0, 100).Length >= 1)
+CheckTrue("burn.. token query finds rows", Cards.Page("burn..", "all", 0, 100).Length >= 1)
+Check("meta: letters inside app name do not match", Cards.SearchCount("urnip", "all"), 0)
+Check("whole word burning matches only burning", Cards.SearchCount("burning", "all"), 1)
+b8 := Cards.Add("burn notes", "text", "tool.exe", "Report Tool").id
+Check("word in text and other word in title matches", Cards.SearchCount("burn report", "all"), 1)
+Check("title-only word matches metadata", Cards.SearchCount("report tool", "all"), 1)
+for bid in [b1, b2, b3, b4, b5, b6, b7, b8]
+Cards.Delete(bid)
 
 ; SearchCount must agree with the rows it describes (same WHERE clause).
 for q in ["alpha", "beta", "mspaint", "zzzznotpresent", ""] {

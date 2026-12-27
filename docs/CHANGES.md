@@ -170,3 +170,17 @@ Let's also introduce import export feature for the database clipboard history.
 - Spec/docs: docs/SPEC.md section 16 + supersession ledger + surgical reversals in 11/12/13/15; docs/ROADMAP.md section 29.
 - Tests updated: t_cards, t_search_vague, t_picker_vague, t_search_similar, t_picker_similar, t_picker_ui, t_picker_images, t_picker_bars, t_wire_picker, t_settings_ui.
 - Gates (orchestrator-run): t_cards 85, t_search_vague 21, t_picker_vague 25, t_search_similar 16, t_picker_similar 16, t_picker_ui 190, t_picker_images 53, t_picker_bars 39, t_wire_picker 48, t_settings_ui 254, t_settings 132, t_thumbs 108, tests\run_tests.ps1 SUITE_VERDICT=ALL_PASS.
+
+## 2026-12-27 - user bug report: search matches letters, not words
+User said verbatim:
+"Search function searches the letters not words. I search for word ""burn"". Result show where ""-urn"" is found. I want *burn*. So -burn, burn-, burn*, burn! burn.., -*burn!; should be accepted but not things like b, u, r, n or and combination those letters. Search is not practical currently."
+
+UNDERSTOOD AS: searching for a word should match whole-word (or punctuation-bounded) occurrences of that word (tokens such as "-burn", "burn-", "burn*", "burn!", "burn..", "-*burn!" accepted), and must NOT match items merely because the individual letters b, u, r, n appear scattered. Root cause to confirm: current search likely fuzzy/subsequence letter matching or trigram substring matching ("-urn" hit).
+
+### 2026-12-27 - slice 17 implemented (whole-word search, similar mode removed)
+- Owner picked Option A (default = every typed word must appear whole word); "Any-word search" checkbox kept; trigram/typo mode removed.
+- modules/cards.ahk: deleted `PageSimilar`, `SearchCountSimilar`, `_SimilarPool`, `_SimilarRanked`, `_FoldSearch`, `_Trigrams`, `_SimCmp`. Added `_MetaSepCodes`, `_MetaExprSql`, `_MetaWord` (shared 29-code separator set). `_Where` now per-word `(FTS MATCH ? OR instr(padded lowercased app+title, ' nw ') > 0)` joined by AND; `_WhereVague` per-word OR with the same metadata test, words de-duplicated (distinct-word score). FTS branch/SanitizeFTS5 untouched.
+- modules/picker.ahk: removed `static similar` and its branches; one checkbox "Any-word search", unchecked by default; `_OnVagueChanged` sets `Picker.vague` only.
+- tests: rewrote `t_picker_similar.ahk`; updated `t_picker_vague.ahk`, `t_first_run.ahk`; added whole-word blocks to `t_cards.ahk` and `t_search_vague.ahk`; deleted `t_search_similar.ahk`, `t_measure_similar.ahk`; `tests/run_tests.ps1` line 26 drops the deleted file (owner-untouched runner, edited with owner's standing autonomy instruction).
+- Gates (orchestrator-run): tests\run_tests.ps1 -> SUITE_VERDICT=ALL_PASS (14 tests; t_cards 95, t_search_vague 25, t_picker_vague 26, t_picker_similar 40, t_first_run 23); also t_wire_search 47, t_wire_picker 48, t_picker_ui 190, t_picker_delete 32, t_picker_images 53. t_store_picker (window suite) not run - needs owner go. t_picker.ahk fails on Picker.tabCtl, pre-existing at HEAD.
+- Reviewer-Combo-Standard pass: no blockers; per-word OR fix applied and re-gated.
