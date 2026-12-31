@@ -67,3 +67,5 @@ The vault file is a CVLT container (PBKDF2-HMAC-SHA256, 200,000 iterations, AES-
   - `Clipboard-source-2026-12-31.zip` - 17,705,934 bytes, 2,615 entries under `Clipboard\` (includes `.git`, 912 git entries), SHA-256 `D2E4853CECFFF1ACE764AE98E329883130789D676EA60918A84F0B10B7BCC09F`. Built with `[IO.Compression.ZipFile]::CreateFromDirectory` because `Compress-Archive` skips hidden files and dropped the whole `.git` tree on the first attempt.
 - Superseded and deleted: `ClipboardManager-portable-2026-12-23.zip`, `Clipboard-source-2026-12-23.zip`.
 - Note: the live app runs from the dev repo (`G:\PortableAI\Apps\Clipboard\clipboard.ahk`); the release copy stays unarmed.
+
+- Post-push note (2026-12-31): `Clipboard-source-*.zip` deleted - GitHub (EfeTheCaptain/Clipboard-Manager-AHK) now hosts the full source and history, and auto-generates a source archive per release. The portable zip stays: it is the downloadable, runnable artifact.
