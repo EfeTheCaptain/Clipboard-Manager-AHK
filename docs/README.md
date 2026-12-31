@@ -18,3 +18,4 @@ Open only the one file you need. Each line says what question that file answers.
 - `LOG.md` — What did each run/commit produce?
 - `CHANGES.md` — Which user decisions changed the approved scope, and which gates do they not unlock?
 - `INTERVIEW.md` — What did the owner say verbatim when scope or behavior questions were asked?
+- screenshots/ → demo screenshots (synthetic DB, no personal data) embedded in the README.
