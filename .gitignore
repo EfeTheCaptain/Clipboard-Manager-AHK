@@ -21,6 +21,7 @@
 
 # except the documentation
 !/README.md
+!/LICENSE
 !/docs/
 !/docs/**
 
