@@ -56,3 +56,14 @@ The vault file is a CVLT container (PBKDF2-HMAC-SHA256, 200,000 iterations, AES-
 - No installer, no code signature, no updater. `start_with_windows` defaults to 0 and the app removes any HKCU Run value unless that setting is 1.
 - In vault mode big-text splitting is disabled, so big text stays inside the vault.
 - `AutoHotkey64.exe` is GPL v2; the license text is included. Copyright year of the RaptorX wrapper was never recorded, but that wrapper is not shipped.
+
+## Update 2026-12-31 - refreshed to slice 18
+
+- Copied the 22 runtime modules + `clipboard.ahk` from the repo into `ClipboardManager\`; 25/25 SHA-256 identical to the repo copies (0 mismatches). Changed modules: cards, database, picker, product, settings (slices 17-18 search).
+- `README.txt` build-date line bumped to 2026-12-31; no version/hash changes, so THIRD-PARTY-NOTICES.txt untouched.
+- `modules\README.md` is documentation, not a runtime module - stays out of the package (22 modules per the list above).
+- New packages (runtime `logs\` excluded from both):
+  - `ClipboardManager-portable-2026-12-31.zip` - 1,666,427 bytes, 31 entries under `ClipboardManager\`, SHA-256 `6F99EDA6761156A7B0243F394B4CD1A9717ECAAAC534DEF640329B171D3DD80A`.
+  - `Clipboard-source-2026-12-31.zip` - 17,705,934 bytes, 2,615 entries under `Clipboard\` (includes `.git`, 912 git entries), SHA-256 `D2E4853CECFFF1ACE764AE98E329883130789D676EA60918A84F0B10B7BCC09F`. Built with `[IO.Compression.ZipFile]::CreateFromDirectory` because `Compress-Archive` skips hidden files and dropped the whole `.git` tree on the first attempt.
+- Superseded and deleted: `ClipboardManager-portable-2026-12-23.zip`, `Clipboard-source-2026-12-23.zip`.
+- Note: the live app runs from the dev repo (`G:\PortableAI\Apps\Clipboard\clipboard.ahk`); the release copy stays unarmed.
